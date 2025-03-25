@@ -3,6 +3,13 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
+
+#define NV_ALIGN_BYTES(size) __attribute__ ((aligned (size)))
+#define NV_FORCEINLINE __attribute__((always_inline))
+
+#define NV_TRUE true
+#define NV_FALSE true
 
 typedef bool NvBool;
 
@@ -20,5 +27,8 @@ typedef int8_t NvS8;
 typedef int16_t NvS16;
 typedef int32_t NvS32;
 typedef int64_t NvS64;
+
+typedef uintptr_t NvUPtr;
+typedef size_t NvLength;
 
 #endif
