@@ -96,6 +96,11 @@ specific to NVK:
    poorly tested or completely broken.  This is intended for developer use
    only.
 
+.. envar:: NVK_ON_NVGPU
+
+   If defiend to ``1`` or ``true``, this will enable enumeration on the nvgpu
+   kernel driver.  This is intended for developer use only.
+
 Developer info
 --------------
 

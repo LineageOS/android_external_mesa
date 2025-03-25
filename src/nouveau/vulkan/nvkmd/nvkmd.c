@@ -5,6 +5,8 @@
 
 #include "nvkmd.h"
 #include "nouveau/nvkmd_nouveau.h"
+#include "nvgpu/nvkmd_nvgpu.h"
+#include "util/u_debug.h"
 #include "nv_push.h"
 #include "util/cache_ops.h"
 #include "util/u_math.h"
@@ -88,8 +90,13 @@ nvkmd_try_create_pdev_for_drm(struct _drmDevice *drm_device,
                               enum nvk_debug debug_flags,
                               struct nvkmd_pdev **pdev_out)
 {
-   return nvkmd_nouveau_try_create_pdev(drm_device, log_obj,
-                                        debug_flags, pdev_out);
+   if (debug_get_bool_option("NVK_ON_NVGPU", false)) {
+      return nvkmd_nvgpu_try_create_pdev(drm_device, log_obj,
+                                         debug_flags, pdev_out);
+   } else {
+      return nvkmd_nouveau_try_create_pdev(drm_device, log_obj,
+                                           debug_flags, pdev_out);
+   }
 }
 
 VkResult MUST_CHECK
