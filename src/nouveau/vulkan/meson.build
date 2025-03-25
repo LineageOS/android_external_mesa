@@ -78,6 +78,11 @@ nvk_files = files(
   'nvkmd/nouveau/nvkmd_nouveau_mem.c',
   'nvkmd/nouveau/nvkmd_nouveau_pdev.c',
   'nvkmd/nouveau/nvkmd_nouveau_va.c',
+  'nvkmd/nvgpu/nvkmd_nvgpu_ctx.c',
+  'nvkmd/nvgpu/nvkmd_nvgpu_dev.c',
+  'nvkmd/nvgpu/nvkmd_nvgpu_mem.c',
+  'nvkmd/nvgpu/nvkmd_nvgpu_pdev.c',
+  'nvkmd/nvgpu/nvkmd_nvgpu_va.c',
   'nvkmd/nvkmd.c',
   'nvkmd/nvkmd.h',
 )
