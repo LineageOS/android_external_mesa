@@ -8,8 +8,39 @@
 #include "nouveau_bo.h"
 #include "vk_log.h"
 
+#include "drm-uapi/nvgpu-ctrl.h"
+#include "drm-uapi/nvgpu-as.h"
+#include "drm-uapi/nvmap.h"
+#include "util/u_memory.h"
 #include "vulkan/vulkan_core.h"
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+
+#define NVMAP_HEAP_IOVMM   (1ul<<30)
+
+#define NVMAP_HEAP_CARVEOUT_VPR     (1ul<<28)
+#define NVMAP_HEAP_CARVEOUT_TSEC    (1ul<<27)
+#define NVMAP_HEAP_CARVEOUT_VIDMEM  (1ul<<26)
+#define NVMAP_HEAP_CARVEOUT_GPU (1ul << 3)
+#define NVMAP_HEAP_CARVEOUT_FSI   (1ul<<2)
+#define NVMAP_HEAP_CARVEOUT_IVM     (1ul<<1)
+#define NVMAP_HEAP_CARVEOUT_GENERIC (1ul<<0)
+
+/* allocation flags */
+#define NVMAP_HANDLE_UNCACHEABLE     (0x0ul << 0)
+#define NVMAP_HANDLE_WRITE_COMBINE   (0x1ul << 0)
+#define NVMAP_HANDLE_INNER_CACHEABLE (0x2ul << 0)
+#define NVMAP_HANDLE_CACHEABLE       (0x3ul << 0)
+#define NVMAP_HANDLE_CACHE_FLAG      (0x3ul << 0)
+
+#define NVMAP_HANDLE_SECURE          (0x1ul << 2)
+#define NVMAP_HANDLE_KIND_SPECIFIED  (0x1ul << 3)
+#define NVMAP_HANDLE_COMPR_SPECIFIED (0x1ul << 4)
+#define NVMAP_HANDLE_ZEROED_PAGES    (0x1ul << 5)
+#define NVMAP_HANDLE_PHYS_CONTIG     (0x1ul << 6)
+#define NVMAP_HANDLE_CACHE_SYNC      (0x1ul << 7)
+#define NVMAP_HANDLE_CACHE_SYNC_AT_RESERVE      (0x1ul << 8)
+#define NVMAP_HANDLE_RO	             (0x1ul << 9)
 
 VkResult
 nvkmd_nvgpu_alloc_mem(struct nvkmd_dev *dev,
@@ -27,51 +58,49 @@ static VkResult
 create_mem_or_close_bo(struct nvkmd_nvgpu_dev *dev,
                        struct vk_object_base *log_obj,
                        enum nvkmd_mem_flags mem_flags,
-                       struct nvgpu_ws_bo *bo,
+                       uint32_t nvmap_handle, uint64_t size_B,
                        enum nvkmd_va_flags va_flags,
                        uint8_t pte_kind, uint64_t va_align_B,
                        struct nvkmd_mem **mem_out)
 {
-   printf("unimpl: create_mem_or_close_bo\n");
-   return VK_ERROR_OUT_OF_HOST_MEMORY;
-//    const uint64_t size_B = bo->size;
-//    VkResult result;
+   // const uint64_t size_B = bo->size;
+   VkResult result;
 
-//    struct nvkmd_nvgpu_mem *mem = CALLOC_STRUCT(nvkmd_nvgpu_mem);
-//    if (mem == NULL) {
-//       result = vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
-//       goto fail_bo;
-//    }
+   struct nvkmd_nvgpu_mem *mem = CALLOC_STRUCT(nvkmd_nvgpu_mem);
+   if (mem == NULL) {
+      result = vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
+      goto fail_bo;
+   }
 
-//    nvkmd_mem_init(&dev->base, &mem->base, &nvkmd_nvgpu_mem_ops,
-//                   mem_flags, size_B, dev->base.pdev->bind_align_B);
-//    mem->bo = bo;
+   nvkmd_mem_init(&dev->base, &mem->base, &nvkmd_nvgpu_mem_ops,
+                  mem_flags, size_B, dev->base.pdev->bind_align_B);
+   mem->nvmap_handle = nvmap_handle;
 
-//    result = nvkmd_dev_alloc_va(&dev->base, log_obj,
-//                                va_flags, pte_kind,
-//                                size_B, va_align_B,
-//                                0 /* fixed_addr */,
-//                                &mem->base.va);
-//    if (result != VK_SUCCESS)
-//       goto fail_mem;
+   result = nvkmd_dev_alloc_va(&dev->base, log_obj,
+                               va_flags, pte_kind,
+                               size_B, va_align_B,
+                               0 /* fixed_addr */,
+                               &mem->base.va);
+   if (result != VK_SUCCESS)
+      goto fail_mem;
 
-//    result = nvkmd_va_bind_mem(mem->base.va, log_obj, 0 /* va_offset_B */,
-//                               &mem->base, 0 /* mem_offset_B */, size_B);
-//    if (result != VK_SUCCESS)
-//       goto fail_va;
+   result = nvkmd_va_bind_mem(mem->base.va, log_obj, 0 /* va_offset_B */,
+                              &mem->base, 0 /* mem_offset_B */, size_B);
+   if (result != VK_SUCCESS)
+      goto fail_va;
 
-//    *mem_out = &mem->base;
+   *mem_out = &mem->base;
 
-//    return VK_SUCCESS;
+   return VK_SUCCESS;
 
-// fail_va:
-//    nvkmd_va_free(mem->base.va);
-// fail_mem:
-//    FREE(mem);
-// fail_bo:
-//    nvgpu_ws_bo_destroy(bo);
+fail_va:
+   nvkmd_va_free(mem->base.va);
+fail_mem:
+   FREE(mem);
+fail_bo:
+   // nvgpu_ws_bo_destroy(bo); xxx: free!!
 
-//    return result;
+   return result;
 }
 
 VkResult
@@ -82,25 +111,85 @@ nvkmd_nvgpu_alloc_tiled_mem(struct nvkmd_dev *_dev,
                               enum nvkmd_mem_flags flags,
                               struct nvkmd_mem **mem_out)
 {
-   printf("unimpl: nvkmd_nvgpu_alloc_tiled_mem\n");
-   return VK_ERROR_OUT_OF_HOST_MEMORY;
-   // struct nvkmd_nvgpu_dev *dev = nvkmd_nvgpu_dev(_dev);
-   // const struct nv_device_info *dev_info = &dev->base.pdev->dev_info;
+   struct nvkmd_nvgpu_dev *dev = nvkmd_nvgpu_dev(_dev);
+   const struct nv_device_info *dev_info = &dev->base.pdev->dev_info;
 
-   // /* Only one placement flag may be specified */
-   // assert(util_bitcount(flags & (NVKMD_MEM_LOCAL |
-   //                               NVKMD_MEM_GART |
-   //                               NVKMD_MEM_VRAM)) == 1);
-   // enum nvgpu_ws_bo_flags domains = 0;
-   // if (flags & NVKMD_MEM_LOCAL) {
-   //    domains |= nvgpu_WS_BO_GART;
-   //    if (dev_info->vram_size_B > 0)
-   //       domains |= nvgpu_WS_BO_VRAM;
-   // } else if (flags & NVKMD_MEM_GART) {
-   //    domains |= nvgpu_WS_BO_GART;
-   // } else if (flags & NVKMD_MEM_VRAM) {
-   //    domains |= nvgpu_WS_BO_VRAM;
+   /* Only one placement flag may be specified */
+   assert(util_bitcount(flags & (NVKMD_MEM_LOCAL |
+                                 NVKMD_MEM_GART |
+                                 NVKMD_MEM_VRAM)) == 1);
+
+   if (tile_mode != 0) {
+      printf("unimpl tile mode=%d\n", tile_mode);
+   }
+
+                                 // XXX: i think this was wrong
+   // void* addr = mmap(NULL, size_B, PROT_READ|PROT_WRITE, MAP_SHARED, dev->ctrl_fd, 0);
+   // if (addr == NULL) {
+   //    return VK_ERROR_OUT_OF_HOST_MEMORY;
    // }
+
+   const uint32_t mem_align_B = _dev->pdev->bind_align_B;
+   size_B = align64(size_B, mem_align_B);
+
+   assert(util_is_power_of_two_or_zero64(align_B));
+   const uint64_t va_align_B = MAX2(mem_align_B, align_B);
+
+   struct nvmap_create_handle create_args = {
+      .size = size_B,
+   };
+   if (ioctl(dev->nvmap_fd, NVMAP_IOC_CREATE, &create_args) == -1) {
+      printf("filed to NVMAP_IOC_CREATE: %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
+
+   uint32_t handle = create_args.handle;
+
+   uint32_t heap_mask = 0;
+   // if (flags & NVKMD_MEM_LOCAL) { xxx
+   //    heap_mask |= NVMAP_HEAP_CARVEOUT_GENERIC;
+   //    if (dev_info->vram_size_B > 0)
+   //       heap_mask |= NVMAP_HEAP_CARVEOUT_GPU;
+   // } else if (flags & NVKMD_MEM_GART) {
+   //    heap_mask |= NVMAP_HEAP_CARVEOUT_GENERIC; // xxx
+   // } else if (flags & NVKMD_MEM_VRAM) {
+   //    heap_mask |= NVMAP_HEAP_CARVEOUT_GPU;
+   // }
+
+   heap_mask = NVMAP_HEAP_IOVMM;
+
+   // 1002 is the memory tag. this is what nvidia gives it, shurg
+   uint32_t alloc_flags = (0x1002 << 16) | NVMAP_HANDLE_CACHEABLE; // xxx
+
+   struct nvmap_alloc_handle alloc_args = {
+      .handle = handle,
+      .heap_mask = heap_mask,
+      .flags = alloc_flags,
+      .align = va_align_B,
+      .numa_nid = -1,
+   };
+   if (ioctl(dev->nvmap_fd, NVMAP_IOC_ALLOC, &alloc_args) == -1) {
+      printf("failed to NVMAP_IOC_ALLOC: %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
+
+   struct nvmap_create_handle get_fd_args = {
+      .handle = handle,
+   };
+   if (ioctl(dev->nvmap_fd, NVMAP_IOC_GET_FD, &get_fd_args) == -1) {
+      printf("failed to NVMAP_IOC_GET_FD: %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
+
+   struct nvgpu_gpu_register_buffer_args register_args = {
+      .dmabuf_fd = get_fd_args.fd,
+   };
+   if (ioctl(dev->ctrl_fd, NVGPU_GPU_IOCTL_REGISTER_BUFFER, &register_args) == -1) {
+      printf("failed to NVGPU_GPU_IOCTL_REGISTER_BUFFER: %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
+   close(get_fd_args.fd);
+
 
    // if (dev->base.pdev->debug_flags & NVK_DEBUG_FORCE_GART)
    //    domains = nvgpu_WS_BO_GART;
@@ -117,12 +206,6 @@ nvkmd_nvgpu_alloc_tiled_mem(struct nvkmd_dev *_dev,
    //    domains = nvgpu_WS_BO_GART;
    // }
 
-   // const uint32_t mem_align_B = _dev->pdev->bind_align_B;
-   // size_B = align64(size_B, mem_align_B);
-
-   // assert(util_is_power_of_two_or_zero64(align_B));
-   // const uint64_t va_align_B = MAX2(mem_align_B, align_B);
-
    // enum nvgpu_ws_bo_flags nvgpu_flags = domains;
    // if (flags & NVKMD_MEM_CAN_MAP)
    //    nvgpu_flags |= nvgpu_WS_BO_MAP;
@@ -136,13 +219,15 @@ nvkmd_nvgpu_alloc_tiled_mem(struct nvkmd_dev *_dev,
    // if (bo == NULL)
    //    return vk_errorf(log_obj, VK_ERROR_OUT_OF_DEVICE_MEMORY, "%m");
 
-   // enum nvkmd_va_flags va_flags = 0;
+   enum nvkmd_va_flags va_flags = 0; // XXX
    // if (domains == nvgpu_WS_BO_GART)
    //    va_flags |= NVKMD_VA_GART;
 
-   // return create_mem_or_close_bo(dev, log_obj, flags, bo,
-   //                               va_flags, pte_kind, va_align_B,
-   //                               mem_out);
+   flags |= NVKMD_MEM_COHERENT; // we allocate everything as coherent
+
+   return create_mem_or_close_bo(dev, log_obj, flags, handle, size_B,
+                                 va_flags, pte_kind, va_align_B,
+                                 mem_out);
 }
 
 VkResult
@@ -180,12 +265,20 @@ nvkmd_nvgpu_import_dma_buf(struct nvkmd_dev *_dev,
 static void
 nvkmd_nvgpu_mem_free(struct nvkmd_mem *_mem)
 {
-   // struct nvkmd_nvgpu_mem *mem = nvkmd_nvgpu_mem(_mem);
+   struct nvkmd_nvgpu_mem *mem = nvkmd_nvgpu_mem(_mem);
+   struct nvkmd_nvgpu_dev *dev = nvkmd_nvgpu_dev(mem->base.dev);
 
-   // nvkmd_va_free(mem->base.va);
+   nvkmd_va_free(mem->base.va);
+   if (ioctl(dev->nvmap_fd, NVMAP_IOC_FREE, &mem->nvmap_handle) == -1) {
+      printf("failed NVMAP_IOC_FREE: %d\n", errno);
+   }
+
+
+   // printf("unimpl: mem_free\n");
+
    // nvgpu_ws_bo_destroy(mem->bo);
    // FREE(mem);
-   printf("unimpl: nvkmd_nvgpu_mem_free\n");
+
 }
 
 static VkResult
@@ -195,29 +288,38 @@ nvkmd_nvgpu_mem_map(struct nvkmd_mem *_mem,
                       void *fixed_addr,
                       void **map_out)
 {
-   printf("unimpl: nvkmd_nvgpu_mem_map\n");
-   return VK_ERROR_OUT_OF_HOST_MEMORY;
-   // struct nvkmd_nvgpu_mem *mem = nvkmd_nvgpu_mem(_mem);
-   // struct nvkmd_nvgpu_dev *dev = nvkmd_nvgpu_dev(_mem->dev);
+   struct nvkmd_nvgpu_mem *mem = nvkmd_nvgpu_mem(_mem);
+   struct nvkmd_nvgpu_dev *dev = nvkmd_nvgpu_dev(_mem->dev);
 
-   // int prot = 0;
-   // if (map_flags & NVKMD_MEM_MAP_RD)
-   //    prot |= PROT_READ;
-   // if (map_flags & NVKMD_MEM_MAP_WR)
-   //    prot |= PROT_WRITE;
+   struct nvmap_create_handle get_fd_args = {
+      .handle = mem->nvmap_handle,
+   };
+   if (ioctl(dev->nvmap_fd, NVMAP_IOC_GET_FD, &get_fd_args) == -1) {
+      printf("failed to NVMAP_IOC_GET_FD: %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
 
-   // int flags = MAP_SHARED;
-   // if (map_flags & NVKMD_MEM_MAP_FIXED)
-   //    flags |= MAP_FIXED;
+   int prot = 0;
+   if (map_flags & NVKMD_MEM_MAP_RD)
+      prot |= PROT_READ;
+   if (map_flags & NVKMD_MEM_MAP_WR)
+      prot |= PROT_WRITE;
 
-   // void *map = mmap(fixed_addr, mem->base.size_B, prot, flags,
-   //                  dev->ws_dev->fd, mem->bo->map_handle);
-   // if (map == MAP_FAILED)
-   //    return vk_error(log_obj, VK_ERROR_MEMORY_MAP_FAILED);
+   int flags = MAP_SHARED;
+   if (map_flags & NVKMD_MEM_MAP_FIXED)
+      flags |= MAP_FIXED;
 
-   // *map_out = map;
+   void *map = mmap(fixed_addr, mem->base.size_B, prot, flags,
+                    get_fd_args.fd, 0);
 
-   // return VK_SUCCESS;
+   close(get_fd_args.fd);
+
+   if (map == MAP_FAILED)
+      return vk_error(log_obj, VK_ERROR_MEMORY_MAP_FAILED);
+
+   *map_out = map;
+
+   return VK_SUCCESS;
 }
 
 static void
@@ -225,10 +327,9 @@ nvkmd_nvgpu_mem_unmap(struct nvkmd_mem *_mem,
                         enum nvkmd_mem_map_flags flags,
                         void *map)
 {
-   printf("unimpl: nvkmd_nvgpu_mem_unmap\n");
-   // struct nvkmd_nvgpu_mem *mem = nvkmd_nvgpu_mem(_mem);
+   struct nvkmd_nvgpu_mem *mem = nvkmd_nvgpu_mem(_mem);
 
-   // munmap(map, mem->base.size_B);
+   munmap(map, mem->base.size_B);
 }
 
 static VkResult
@@ -237,6 +338,7 @@ nvkmd_nvgpu_mem_overmap(struct nvkmd_mem *_mem,
                           enum nvkmd_mem_map_flags flags,
                           void *map)
 {
+   assert(false);
    printf("unimpl: nvkmd_nvgpu_mem_overmap\n");
    return VK_ERROR_OUT_OF_HOST_MEMORY;
    // struct nvkmd_nvgpu_mem *mem = nvkmd_nvgpu_mem(_mem);
@@ -258,24 +360,26 @@ nvkmd_nvgpu_mem_export_dma_buf(struct nvkmd_mem *_mem,
                                  struct vk_object_base *log_obj,
                                  int *fd_out)
 {
-   printf("unimpl: nvkmd_nvgpu_mem_export_dma_buf\n");
-   return VK_ERROR_OUT_OF_HOST_MEMORY;
-   // struct nvkmd_nvgpu_mem *mem = nvkmd_nvgpu_mem(_mem);
+   struct nvkmd_nvgpu_mem *mem = nvkmd_nvgpu_mem(_mem);
+   struct nvkmd_nvgpu_dev *dev = nvkmd_nvgpu_dev(_mem->dev);
 
-   // int err = nvgpu_ws_bo_dma_buf(mem->bo, fd_out);
-   // if (err)
-   //    return vk_errorf(log_obj, VK_ERROR_TOO_MANY_OBJECTS,
-   //                     "Failed to export dma-buf: %m");
+   struct nvmap_create_handle get_fd_args = {
+      .handle = mem->nvmap_handle,
+   };
+   if (ioctl(dev->nvmap_fd, NVMAP_IOC_GET_FD, &get_fd_args) == -1) {
+      printf("failed to NVMAP_IOC_GET_FD: %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
 
-   // return VK_SUCCESS;
+   *fd_out = get_fd_args.fd;
+
+   return VK_SUCCESS;
 }
 
 static uint32_t
 nvkmd_nvgpu_mem_log_handle(struct nvkmd_mem *_mem)
 {
-   printf("unimpl: nvkmd_nvgpu_mem_log_handle\n");
-   return 0;
-   // return nvkmd_nvgpu_mem(_mem)->bo->handle;
+   return nvkmd_nvgpu_mem(_mem)->nvmap_handle;
 }
 
 const struct nvkmd_mem_ops nvkmd_nvgpu_mem_ops = {

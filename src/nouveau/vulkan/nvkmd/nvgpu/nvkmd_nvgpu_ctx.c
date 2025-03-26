@@ -3,42 +3,30 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "cla16f.h"
+#include "nvk_device.h"
 #include "nvkmd_nvgpu.h"
 
-#include "nouveau_bo.h"
-#include "nouveau_context.h"
-#include "nouveau_device.h"
-#include "vk_drm_syncobj.h"
+#include "nvtypes.h"
 #include "vk_log.h"
+#include "vk_sync.h"
 
+#include <stdint.h>
+#include <string.h>
 #include <xf86drm.h>
+#include "drm-uapi/tegra_drm.h"
+#include "util/u_memory.h"
+#include "vulkan/vulkan_core.h"
+#include <sys/ioctl.h>
 
-// static ALWAYS_INLINE VkResult
-// nvkmd_nvgpu_ctx_add_sync(struct nvkmd_ctx *ctx,
-//                            struct vk_object_base *log_obj,
-//                            uint32_t *nvgpu_sync_count,
-//                            struct drm_nvgpu_sync *nvgpu_syncs,
-//                            struct vk_sync *sync,
-//                            uint64_t sync_value)
-// {
-//    if (unlikely(*nvgpu_sync_count >= NVKMD_nvgpu_MAX_SYNCS)) {
-//       VkResult result = ctx->ops->flush(ctx, log_obj);
-//       if (result != VK_SUCCESS)
-//          return result;
-//    }
+#include "drm-uapi/nvgpu-ctrl.h"
+#include "drm-uapi/nvgpu-as.h"
+#include "drm-uapi/nvgpu.h"
+// #include "drm-uapi/nvmisc.h"
 
-//    struct vk_drm_syncobj *syncobj = vk_sync_as_drm_syncobj(sync);
-//    assert(syncobj != NULL);
-
-//    nvgpu_syncs[(*nvgpu_sync_count)++] = (struct drm_nvgpu_sync) {
-//       .flags = sync_value ? DRM_nvgpu_SYNC_TIMELINE_SYNCOBJ :
-//                             DRM_nvgpu_SYNC_SYNCOBJ,
-//       .handle = syncobj->syncobj,
-//       .timeline_value = sync_value,
-//    };
-
-//    return VK_SUCCESS;
-// }
+static VkResult
+nvkmd_nvgpu_exec_ctx_flush(struct nvkmd_ctx *_ctx,
+                             struct vk_object_base *log_obj);
 
 static VkResult
 nvkmd_nvgpu_create_exec_ctx(struct nvkmd_dev *_dev,
@@ -46,15 +34,141 @@ nvkmd_nvgpu_create_exec_ctx(struct nvkmd_dev *_dev,
                               enum nvkmd_engines engines,
                               struct nvkmd_ctx **ctx_out)
 {
-   // struct nvkmd_nvgpu_dev *dev = nvkmd_nvgpu_dev(_dev);
-   // int err;
+   struct nvkmd_nvgpu_dev *dev = nvkmd_nvgpu_dev(_dev);
+   VkResult err;
 
-   // struct nvkmd_nvgpu_exec_ctx *ctx = CALLOC_STRUCT(nvkmd_nvgpu_exec_ctx);
-   // if (ctx == NULL)
-   //    return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
+   struct nvkmd_nvgpu_exec_ctx *ctx = CALLOC_STRUCT(nvkmd_nvgpu_exec_ctx);
+   if (ctx == NULL)
+      return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
 
-   // ctx->base.ops = &nvkmd_nvgpu_exec_ctx_ops;
-   // ctx->base.dev = &dev->base;
+   ctx->base.ops = &nvkmd_nvgpu_exec_ctx_ops;
+   ctx->base.dev = &dev->base;
+
+   err = nvkmd_dev_alloc_mapped_mem(_dev, log_obj, 0x40000,  0x1000, NVKMD_MEM_GART, NVKMD_MEM_MAP_RDWR,  &ctx->gp_fifo);
+   if (err != VK_SUCCESS)
+   	return err;
+
+   err = nvkmd_dev_alloc_mapped_mem(_dev, log_obj, 0x100000,  0x10000, NVKMD_MEM_VRAM, NVKMD_MEM_MAP_RDWR,  &ctx->zcull_buf); // xx how large? nvidia aligns to 0x1000
+   if (err != VK_SUCCESS)
+   	return err;
+
+   struct nvgpu_gpu_open_channel_args open_args = {
+      .in.runlist_id = 0 // what nvidia passes
+   };
+   if (ioctl(dev->ctrl_fd, NVGPU_GPU_IOCTL_OPEN_CHANNEL, &open_args) == -1) {
+      printf("failed to NVGPU_GPU_IOCTL_OPEN_CHANNEL: %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
+   ctx->channel_fd = open_args.out.channel_fd;
+
+   struct nvgpu_gpu_open_tsg_args open_tsg_args = {
+      .flags = 0,
+   };
+   if (ioctl(dev->ctrl_fd, NVGPU_GPU_IOCTL_OPEN_TSG, &open_tsg_args) == -1) {
+      printf("failed to NVGPU_GPU_IOCTL_OPEN_TSG: %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
+   ctx->tsg_fd = open_tsg_args.tsg_fd;
+
+   struct nvgpu_tsg_create_subcontext_args create_subcontext_args = {
+      .type = NVGPU_TSG_SUBCONTEXT_TYPE_SYNC,
+      .as_fd = dev->heap_as_fd,
+   };
+   if (ioctl(ctx->tsg_fd, NVGPU_TSG_IOCTL_CREATE_SUBCONTEXT, &create_subcontext_args) == -1) {
+      printf("failed to NVGPU_TSG_IOCTL_CREATE_SUBCONTEXT: %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
+   ctx->veid = create_subcontext_args.veid;
+
+   struct nvgpu_as_bind_channel_args bind_channel_args = {
+      .channel_fd = ctx->channel_fd
+   };
+   if (ioctl(dev->heap_as_fd, NVGPU_AS_IOCTL_BIND_CHANNEL, &bind_channel_args) == -1) {
+      printf("failed to NVGPU_AS_IOCTL_BIND_CHANNEL: %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
+
+   struct nvgpu_tsg_bind_channel_ex_args tsg_bind_channel_args = {
+      .channel_fd = ctx->channel_fd,
+      .subcontext_id = ctx->veid,
+   };
+   if (ioctl(ctx->tsg_fd, NVGPU_TSG_IOCTL_BIND_CHANNEL_EX, &tsg_bind_channel_args) == -1) {
+      printf("failed to NVGPU_TSG_IOCTL_BIND_CHANNEL_EX: %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
+
+   // TODO: move to SETUP_BIND, this syscall is deprecated
+   struct nvgpu_alloc_gpfifo_ex_args alloc_gpfifo_args = {
+      .num_entries = NVGPU_GPFIFO_SIZE,
+      .num_inflight_jobs = 0x100, // what nvidia passes
+   };
+   if (ioctl(ctx->channel_fd, NVGPU_IOCTL_CHANNEL_ALLOC_GPFIFO_EX, &alloc_gpfifo_args) == -1) {
+      printf("failed to NVGPU_IOCTL_CHANNEL_ALLOC_GPFIFO_EX: %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
+
+   // unclear to me what exactly this does
+   struct nvgpu_alloc_obj_ctx_args alloc_obj_ctx_args = {
+      .flags = 0, // NVGPU_ALLOC_OBJ_FLAGS_*
+   };
+
+   if (engines & NVKMD_ENGINE_COPY) {
+      alloc_obj_ctx_args.class_num = dev->base.pdev->dev_info.cls_copy;
+      if (ioctl(ctx->channel_fd, NVGPU_IOCTL_CHANNEL_ALLOC_OBJ_CTX, &alloc_obj_ctx_args) == -1) {
+         printf("failed to NVGPU_IOCTL_CHANNEL_ALLOC_OBJ_CTX: %d\n", errno);
+         return VK_ERROR_UNKNOWN;
+      }
+      ctx->copy_object_id = alloc_obj_ctx_args.obj_id;
+   }
+   if (engines & NVKMD_ENGINE_2D) {
+      alloc_obj_ctx_args.class_num = dev->base.pdev->dev_info.cls_eng2d;
+      if (ioctl(ctx->channel_fd, NVGPU_IOCTL_CHANNEL_ALLOC_OBJ_CTX, &alloc_obj_ctx_args) == -1) {
+         printf("failed to NVGPU_IOCTL_CHANNEL_ALLOC_OBJ_CTX: %d\n", errno);
+         return VK_ERROR_UNKNOWN;
+      }
+      ctx->twoD_object_id = alloc_obj_ctx_args.obj_id;
+   }
+   if (engines & NVKMD_ENGINE_3D) {
+      alloc_obj_ctx_args.class_num = dev->base.pdev->dev_info.cls_eng3d;
+      if (ioctl(ctx->channel_fd, NVGPU_IOCTL_CHANNEL_ALLOC_OBJ_CTX, &alloc_obj_ctx_args) == -1) {
+         printf("failed to NVGPU_IOCTL_CHANNEL_ALLOC_OBJ_CTX: %d\n", errno);
+         return VK_ERROR_UNKNOWN;
+      }
+      ctx->threeD_object_id = alloc_obj_ctx_args.obj_id;
+   }
+   if (engines & NVKMD_ENGINE_M2MF) {
+      alloc_obj_ctx_args.class_num = dev->base.pdev->dev_info.cls_m2mf;
+      if (ioctl(ctx->channel_fd, NVGPU_IOCTL_CHANNEL_ALLOC_OBJ_CTX, &alloc_obj_ctx_args) == -1) {
+         printf("failed to NVGPU_IOCTL_CHANNEL_ALLOC_OBJ_CTX: %d\n", errno);
+         return VK_ERROR_UNKNOWN;
+      }
+      ctx->m2mf_object_id = alloc_obj_ctx_args.obj_id;
+   }
+   if (engines & NVKMD_ENGINE_COMPUTE) {
+      alloc_obj_ctx_args.class_num = dev->base.pdev->dev_info.cls_compute;
+      if (ioctl(ctx->channel_fd, NVGPU_IOCTL_CHANNEL_ALLOC_OBJ_CTX, &alloc_obj_ctx_args) == -1) {
+         printf("failed to NVGPU_IOCTL_CHANNEL_ALLOC_OBJ_CTX: %d\n", errno);
+         return VK_ERROR_UNKNOWN;
+      }
+      ctx->compute_object_id = alloc_obj_ctx_args.obj_id;
+   }
+
+   // TODO:
+   // struct nvgpu_set_error_notifier set_error_notifier_args = {
+   //    // .
+   // };
+
+   struct nvgpu_zcull_bind_args zcull_bind_args = {
+      .gpu_va = ctx->zcull_buf->va->addr,
+      .mode =  NVGPU_ZCULL_MODE_SEPARATE_BUFFER,
+   };
+   if (ioctl(ctx->channel_fd, NVGPU_ZCULL_MODE_SEPARATE_BUFFER, &zcull_bind_args) == -1) {
+      printf("failed to NVGPU_IOCTL_CHANNEL_ZCULL_BIND: %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
+
+   // struct nvgpu_as_bind_channel_args bind_args;
+
    // ctx->ws_dev = dev->ws_dev;
 
    // STATIC_ASSERT(NVKMD_ENGINE_COPY     == (int)nvgpu_WS_ENGINE_COPY);
@@ -91,12 +205,9 @@ nvkmd_nvgpu_create_exec_ctx(struct nvkmd_dev *_dev,
    //    .sig_ptr = (uintptr_t)&ctx->req_sig,
    // };
 
-   // *ctx_out = &ctx->base;
+   *ctx_out = &ctx->base;
 
-   // return VK_SUCCESS;
-
-   printf("unimpl: nvkmd_nvgpu_create_exec_ctx\n");
-   return VK_ERROR_OUT_OF_HOST_MEMORY;
+   return VK_SUCCESS;
 }
 
 static void
@@ -119,30 +230,59 @@ nvkmd_nvgpu_exec_ctx_wait(struct nvkmd_ctx *_ctx,
                             uint32_t wait_count,
                             const struct vk_sync_wait *waits)
 {
-   // struct nvkmd_nvgpu_exec_ctx *ctx = nvkmd_nvgpu_exec_ctx(_ctx);
+   struct nvkmd_nvgpu_exec_ctx *ctx = nvkmd_nvgpu_exec_ctx(_ctx);
 
-   // for (uint32_t i = 0; i < wait_count; i++) {
-   //    VkResult result = nvkmd_nvgpu_ctx_add_sync(&ctx->base, log_obj,
-   //                                                 &ctx->req.wait_count,
-   //                                                 ctx->req_wait,
-   //                                                 waits[i].sync,
-   //                                                 waits[i].wait_value);
-   //    if (result != VK_SUCCESS)
-   //       return result;
+
+   for (uint32_t i = 0; i < wait_count; i++) {
+      if (ctx->is_fence_filled) {
+         VkResult res = nvkmd_nvgpu_exec_ctx_flush(_ctx, log_obj);
+         if (res != VK_SUCCESS) { return res; }
+      }
+      assert(!ctx->is_fence_filled);
+      ctx->is_fence_filled = true;
+
+      struct nvkmd_nvgpu_sync *sync = vk_sync_as_nvgpu_sync(waits[i].sync);
+      assert(sync != NULL);
+      assert(sync->initialized);
+
+      ctx->fence = (struct nvgpu_fence) {
+         .id = sync->syncpoint_id,
+         .value = waits[i].wait_value,
+      };
+
+      // VkResult result = nvkmd_nvgpu_ctx_add_sync(&ctx->base, log_obj,
+      //                                              &ctx->req.wait_count,
+      //                                              ctx->req_wait,
+      //                                              waits[i].sync,
+      //                                              waits[i].wait_value);
+
+         // nvgpu_syncs[(*nvgpu_sync_count)++] = (struct drm_nvgpu_sync) {
+      //    .flags = sync_value ? DRM_nvgpu_SYNC_TIMELINE_SYNCOBJ :
+      //                          DRM_nvgpu_SYNC_SYNCOBJ,
+      //    .handle = syncobj->syncobj,
+      //    .timeline_value = sync_value,
    // }
 
-   // return VK_SUCCESS;
 
-   printf("unimpl: nvkmd_nvgpu_exec_ctx_wait\n");
-   return VK_ERROR_OUT_OF_HOST_MEMORY;
+      // if (result != VK_SUCCESS)
+      //    return result;
+   }
+
+   return VK_SUCCESS;
+
+   // printf("unimpl: nvkmd_nvgpu_exec_ctx_wait\n");
+   // sleep(1);
+   // return VK_SUCCESS;
 }
 
 static VkResult
-nvkmd_nvgpu_exec_ctx_flush(struct nvkmd_ctx *_ctx,
-                             struct vk_object_base *log_obj)
+nvkmd_nvgpu_exec_ctx_flush_impl(struct nvkmd_ctx *_ctx,
+                             struct vk_object_base *log_obj,
+                             struct nvgpu_fence *fence_out
+                           )
 {
-   // struct nvkmd_nvgpu_exec_ctx *ctx = nvkmd_nvgpu_exec_ctx(_ctx);
-
+   struct nvkmd_nvgpu_exec_ctx *ctx = nvkmd_nvgpu_exec_ctx(_ctx);
+   
    // if (ctx->req.push_count == 0 &&
    //     ctx->req.wait_count == 0 &&
    //     ctx->req.sig_count == 0)
@@ -163,8 +303,39 @@ nvkmd_nvgpu_exec_ctx_flush(struct nvkmd_ctx *_ctx,
 
    // return VK_SUCCESS;
 
-   printf("unimpl: nvkmd_nvgpu_exec_ctx_flush\n");
-   return VK_ERROR_OUT_OF_HOST_MEMORY;
+   __u32 flags = NVGPU_SUBMIT_GPFIFO_FLAGS_HW_FORMAT; // nvidia sets HW_FORMAT, not exactly sure what it does;
+   if (ctx->is_fence_filled) {
+      flags |= NVGPU_SUBMIT_GPFIFO_FLAGS_FENCE_WAIT;
+   }
+   if (fence_out != NULL) {
+      flags |= NVGPU_SUBMIT_GPFIFO_FLAGS_FENCE_GET;
+   }
+
+   struct nvgpu_submit_gpfifo_args submit_args = {
+      .gpfifo = (__u64)ctx->gp_fifo->map,
+      .num_entries = ctx->push_count,
+      .flags = flags,
+      .fence = ctx->fence,
+   };
+   if (nvgpu_ioctl(ctx->channel_fd, NVGPU_IOCTL_CHANNEL_SUBMIT_GPFIFO, &submit_args) == -1) {
+      printf("failed to NVGPU_IOCTL_CHANNEL_SUBMIT_GPFIFO %d (%s)\n", errno, strerror(errno));
+      return VK_ERROR_UNKNOWN;
+   }
+   ctx->push_count = 0; 
+   ctx->is_fence_filled = false;
+
+   if (fence_out != NULL) {
+      *fence_out = submit_args.fence;
+   }
+
+   return VK_SUCCESS;
+}
+
+static VkResult
+nvkmd_nvgpu_exec_ctx_flush(struct nvkmd_ctx *_ctx,
+                             struct vk_object_base *log_obj)
+{
+   return  nvkmd_nvgpu_exec_ctx_flush_impl(_ctx, log_obj, NULL);
 }
 
 static VkResult
@@ -173,34 +344,39 @@ nvkmd_nvgpu_exec_ctx_exec(struct nvkmd_ctx *_ctx,
                             uint32_t exec_count,
                             const struct nvkmd_ctx_exec *execs)
 {
-   // struct nvkmd_nvgpu_exec_ctx *ctx = nvkmd_nvgpu_exec_ctx(_ctx);
+   struct nvkmd_nvgpu_exec_ctx *ctx = nvkmd_nvgpu_exec_ctx(_ctx);
 
-   // for (uint32_t i = 0; i < exec_count; i++) {
-   //    if (unlikely(ctx->req.push_count >= ctx->max_push)) {
-   //       VkResult result = nvkmd_nvgpu_exec_ctx_flush(&ctx->base, log_obj);
-   //       if (result != VK_SUCCESS)
-   //          return result;
-   //    }
+   for (uint32_t i = 0; i < exec_count; i++) {
+      if (unlikely(ctx->push_count >= NVGPU_GPFIFO_SIZE)) {
+         VkResult result = nvkmd_nvgpu_exec_ctx_flush(&ctx->base, log_obj);
+         if (result != VK_SUCCESS)
+            return result;
+      }
 
-   //    /* This is the hardware limit on all current GPUs */
-   //    assert((execs[i].addr % 4) == 0 && (execs[i].size_B % 4) == 0);
-   //    assert(execs[i].size_B < (1u << 23));
+      /* This is the hardware limit on all current GPUs */
+      assert((execs[i].addr % 4) == 0 && (execs[i].size_B % 4) == 0);
+      assert(execs[i].size_B < (1u << 23));
 
-   //    uint32_t flags = 0;
-   //    if (execs[i].no_prefetch)
-   //       flags |= DRM_nvgpu_EXEC_PUSH_NO_PREFETCH;
+      // insert into gpfifo
+      struct nvgpu_gpfifo *fifo_ptr = (struct nvgpu_gpfifo*)ctx->gp_fifo->map;
 
-   //    ctx->req_push[ctx->req.push_count++] = (struct drm_nvgpu_exec_push) {
-   //       .va = execs[i].addr,
-   //       .va_len = execs[i].size_B,
-   //       .flags = flags,
-   //    };
-   // }
+      #define DRF_ISBIT(bitval,drf)                \
+        ( /* coverity[identical_branches] */ \
+          (bitval != 0) ? drf )
+      #define DRF_SHIFT(drf)          ((DRF_ISBIT(0,drf)) % 32)
+      #define DRF_NUM(d,r,f,n)        ((((NvU32)(n))&DRF_MASK(NV ## d ## r ## f))<<DRF_SHIFT(NV ## d ## r ## f))
+      #define DRF_MASK(drf)           (0xFFFFFFFFU>>(31-((DRF_ISBIT(1,drf)) % 32)+((DRF_ISBIT(0,drf)) % 32)))
 
-   // return VK_SUCCESS;
+      fifo_ptr[ctx->push_count].entry0 = DRF_NUM(A16F, _GP_ENTRY0, _GET, (execs[i].addr & 0xffffffff) >> 2);
+      fifo_ptr[ctx->push_count].entry1 =
+         DRF_NUM(A16F, _GP_ENTRY1, _GET_HI, ((execs[i].addr >> 32) & 0xffffffff)) |
+         DRF_NUM(A16F, _GP_ENTRY1, _LENGTH, (execs[i].size_B >> 2)) |
+         DRF_NUM(A16F, _GP_ENTRY1, _SYNC, (execs[i].no_prefetch ? NVA16F_GP_ENTRY1_SYNC_WAIT : NVA16F_GP_ENTRY1_SYNC_PROCEED));
 
-   printf("unimpl: nvkmd_nvgpu_exec_ctx_exec\n");
-   return VK_ERROR_OUT_OF_HOST_MEMORY;
+      ctx->push_count = (ctx->push_count + 1) % NVGPU_GPFIFO_SIZE;
+   }
+
+   return VK_SUCCESS;
 }
 
 static VkResult
@@ -209,30 +385,53 @@ nvkmd_nvgpu_exec_ctx_signal(struct nvkmd_ctx *_ctx,
                               uint32_t signal_count,
                               const struct vk_sync_signal *signals)
 {
-   // struct nvkmd_nvgpu_exec_ctx *ctx = nvkmd_nvgpu_exec_ctx(_ctx);
+   struct nvkmd_nvgpu_exec_ctx *ctx = nvkmd_nvgpu_exec_ctx(_ctx);
 
-   // for (uint32_t i = 0; i < signal_count; i++) {
-   //    VkResult result = nvkmd_nvgpu_ctx_add_sync(&ctx->base, log_obj,
-   //                                                 &ctx->req.sig_count,
-   //                                                 ctx->req_sig,
-   //                                                 signals[i].sync,
-   //                                                 signals[i].signal_value);
-   //    if (result != VK_SUCCESS)
-   //       return result;
-   // }
+   struct nvgpu_fence fence;
+   VkResult res = nvkmd_nvgpu_exec_ctx_flush_impl(&ctx->base, log_obj, signal_count == 0 ? NULL : &fence);
+   if (res != VK_SUCCESS) { return res; }
 
-   // return nvkmd_nvgpu_exec_ctx_flush(&ctx->base, log_obj);
+   if (signal_count != 0) {
+      for (uint32_t i = 0; i < signal_count; i++) {
+         struct nvkmd_nvgpu_sync *sobj = vk_sync_as_nvgpu_sync(signals[i].sync);
+         // assert(!sobj->initialized); this seems to get hit, not sure if OK
 
-   printf("unimpl: nvkmd_nvgpu_exec_ctx_signal\n");
-   return VK_ERROR_OUT_OF_HOST_MEMORY;
+         // if (sobj->base.flags & VK_SYNC_IS_TIMELINE) {
+         // printf("(vk=%p nv=%d tl=%d) submitted--nv.value=%d vk.value=%lu\n", signals[i].sync, fence.id, sobj->base.flags & VK_SYNC_IS_TIMELINE, fence.value, signals[i].signal_value);
+            sobj->local_offset = signals[i].signal_value - fence.value ; // maybe??
+         // }
+
+         sobj->initialized = true;
+         sobj->syncpoint_id = fence.id;
+         // signals[i].signal_value = fence.value;
+      }
+   }
+
+   return VK_SUCCESS;
 }
 
 static VkResult
 nvkmd_nvgpu_exec_ctx_sync(struct nvkmd_ctx *_ctx,
                             struct vk_object_base *log_obj)
 {
-   // struct nvkmd_nvgpu_exec_ctx *ctx = nvkmd_nvgpu_exec_ctx(_ctx);
-   // VkResult result;
+   struct nvkmd_nvgpu_exec_ctx *ctx = nvkmd_nvgpu_exec_ctx(_ctx);
+   struct nvkmd_nvgpu_pdev *pdev = nvkmd_nvgpu_pdev(_ctx->dev->pdev);
+
+   struct nvgpu_fence fence;
+   VkResult res = nvkmd_nvgpu_exec_ctx_flush_impl(&ctx->base, log_obj, &fence);
+   if (res != VK_SUCCESS) { return res; }
+
+   struct drm_tegra_syncpoint_wait wait_arg = {
+      .timeout_ns = -1,
+      .id = fence.id,
+      .threshold = fence.value, // +1?
+   };
+   if (nvgpu_ioctl(pdev->render_fd, DRM_IOCTL_TEGRA_SYNCPOINT_WAIT, &wait_arg) == -1) {
+      printf("sync: failed to DRM_IOCTL_TEGRA_SYNCPOINT_WAIT: %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
+
+   return VK_SUCCESS;
 
    // if (unlikely(ctx->req.sig_count >= NVKMD_nvgpu_MAX_SYNCS)) {
    //    result = nvkmd_nvgpu_exec_ctx_flush(&ctx->base, log_obj);
@@ -272,7 +471,7 @@ nvkmd_nvgpu_exec_ctx_sync(struct nvkmd_ctx *_ctx,
    // return VK_SUCCESS;
 
    printf("unimpl: nvkmd_nvgpu_exec_ctx_sync\n");
-   return VK_ERROR_OUT_OF_HOST_MEMORY;
+   return VK_SUCCESS;
 }
 
 const struct nvkmd_ctx_ops nvkmd_nvgpu_exec_ctx_ops = {
@@ -289,15 +488,14 @@ nvkmd_nvgpu_create_bind_ctx(struct nvkmd_dev *_dev,
                               struct vk_object_base *log_obj,
                               struct nvkmd_ctx **ctx_out)
 {
-   // struct nvkmd_nvgpu_dev *dev = nvkmd_nvgpu_dev(_dev);
+   struct nvkmd_nvgpu_dev *dev = nvkmd_nvgpu_dev(_dev);
 
-   // struct nvkmd_nvgpu_bind_ctx *ctx = CALLOC_STRUCT(nvkmd_nvgpu_bind_ctx);
-   // if (ctx == NULL)
-   //    return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
+   struct nvkmd_nvgpu_bind_ctx *ctx = CALLOC_STRUCT(nvkmd_nvgpu_bind_ctx);
+   if (ctx == NULL)
+      return vk_error(log_obj, VK_ERROR_OUT_OF_HOST_MEMORY);
 
-   // ctx->base.ops = &nvkmd_nvgpu_bind_ctx_ops;
-   // ctx->base.dev = &dev->base;
-   // ctx->ws_dev = dev->ws_dev;
+   ctx->base.ops = &nvkmd_nvgpu_bind_ctx_ops;
+   ctx->base.dev = &dev->base;
 
    // ctx->req = (struct drm_nvgpu_vm_bind) {
    //    .flags = DRM_nvgpu_VM_BIND_RUN_ASYNC,
@@ -309,12 +507,9 @@ nvkmd_nvgpu_create_bind_ctx(struct nvkmd_dev *_dev,
    //    .sig_ptr = (uintptr_t)&ctx->req_sig,
    // };
 
-   // *ctx_out = &ctx->base;
+   *ctx_out = &ctx->base;
 
-   // return VK_SUCCESS;
-
-   printf("unimpl: nvkmd_nvgpu_create_bind_ctx\n");
-   return VK_ERROR_OUT_OF_HOST_MEMORY;
+   return VK_SUCCESS;
 }
 
 static void

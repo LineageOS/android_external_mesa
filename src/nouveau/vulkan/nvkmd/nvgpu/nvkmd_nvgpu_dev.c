@@ -5,10 +5,19 @@
 
 #include "nvkmd_nvgpu.h"
 
-#include "nouveau_device.h"
 #include "vk_log.h"
 
+#include <fcntl.h>
 #include <xf86drm.h>
+#include "drm-uapi/nvgpu-as.h"
+#include "util/u_memory.h"
+#include "vulkan/vulkan_core.h"
+#include <sys/ioctl.h>
+
+#define NV_LINUX
+
+#include "drm-uapi/nvmap.h"
+#include "drm-uapi/nvgpu-ctrl.h"
 
 VkResult
 nvkmd_nvgpu_create_dev(struct nvkmd_pdev *_pdev,
@@ -24,38 +33,104 @@ nvkmd_nvgpu_create_dev(struct nvkmd_pdev *_pdev,
    dev->base.ops = &nvkmd_nvgpu_dev_ops;
    dev->base.pdev = &pdev->base;
    dev->base.va_start = 0;
-   dev->base.va_end = NOUVEAU_WS_DEVICE_KERNEL_RESERVATION_START;
+   dev->base.va_end = NVKMD_NVGPU_REPLAY_HEAP_END;
 
-   list_inithead(&dev->base.mems);
-   simple_mtx_init(&dev->base.mems_mutex, mtx_plain);
+   dev->ctrl_fd = pdev->ctrl_fd;
+   dev->nvmap_fd = open("/dev/nvmap", O_RDWR | O_CLOEXEC);
+   // dev->modeset_fd = open("/dev/nvidia-modeset", O_RDWR | O_CLOEXEC);
+   // dev->host1x_fd = open("/dev/host1x-fence");
+   
 
-   drmDevicePtr drm_device = NULL;
-   int ret = drmGetDeviceFromDevId(pdev->base.drm.render_dev, 0, &drm_device);
-   if (ret != 0) {
-      FREE(dev);
-      return vk_errorf(log_obj, VK_ERROR_INITIALIZATION_FAILED,
-                       "Failed to get DRM device: %m");
+   struct nvmap_available_heaps heaps = {.heaps = 1345};
+   if (ioctl(dev->nvmap_fd, NVMAP_IOC_GET_AVAILABLE_HEAPS, &heaps) == -1) {
+      printf("failed to NVMAP_IOC_GET_AVAILABLE_HEAPS %d\n", errno);
+      return VK_ERROR_UNKNOWN;
    }
 
-   // dev->ws_dev = nouveau_ws_device_new(drm_device);
-   drmFreeDevice(&drm_device);
+   // I don't think I need it at all
+   // struct NvKmsIoctlParams alloc_dev = {
+   //    .cmd = NVKMS_IOCTL_ALLOC_DEVICE,
+   //    .address = (NvU64)&alloc_dev_cmd,
+   //    .size = sizeof(alloc_dev_cmd),
+   // };
+   // if (ioctl(dev->modeset_fd, NVKMS_IOCTL_IOWR, &alloc_dev) == -1) {
+   //    printf("failed to NVKMS_IOCTL_ALLOC_DEVICE %d\n", errno);
+   //    // return VK_ERROR_UNKNOWN;
+   // }
+
+   // NVGPU_GPU_IOCTL_GET_TPC_MASKS // TODO
+   // NVGPU_GPU_IOCTL_GET_GPC_LOCAL_TO_PHYSICAL_MAP // TODO
+   // NVGPU_GPU_IOCTL_GET_GPC_LOCAL_TO_LOGICAL_MAP // TODO
+   // NVGPU_GPU_IOCTL_GET_FBP_L2_MASKS // TODO
+   
+
+   // list_inithead(&dev->base.mems);
+   // simple_mtx_init(&dev->base.mems_mutex, mtx_plain);
+
+   // drmDevicePtr drm_device = NULL;
+   // int ret = drmGetDeviceFromDevId(pdev->base.drm.render_dev, 0, &drm_device);
+   // if (ret != 0) {
+   //    FREE(dev);
+   //    return vk_errorf(log_obj, VK_ERROR_INITIALIZATION_FAILED,
+   //                     "Failed to get DRM device: %m");
+   // }
+
+   // dev->ws_dev = NVGPU_ws_device_new(drm_device);
+   // drmFreeDevice(&drm_device);
    // if (dev->ws_dev == NULL) {
    //    FREE(dev);
    //    return vk_errorf(log_obj, VK_ERROR_INITIALIZATION_FAILED,
    //                     "Failed to get DRM device: %m");
    // }
 
-   // simple_mtx_init(&dev->heap_mutex, mtx_plain);
+   struct nvgpu_alloc_as_args args = {
+      .flags = NVGPU_GPU_IOCTL_ALLOC_AS_FLAGS_UNIFIED_VA,
+      .va_range_start = NVKMD_NVGPU_HEAP_START, // 0x0000000004000000,
+      .va_range_end   = NVKMD_NVGPU_HEAP_END, // 0x0000002000000000,
+   };
+   if (ioctl(dev->ctrl_fd, NVGPU_GPU_IOCTL_ALLOC_AS, &args) == -1) {
+      printf("failed to NVGPU_GPU_IOCTL_ALLOC_AS %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
 
-   // STATIC_ASSERT(NVKMD_NOUVEAU_HEAP_START < NVKMD_NOUVEAU_HEAP_END);
-   // util_vma_heap_init(&dev->heap, NVKMD_NOUVEAU_HEAP_START,
-   //                    NVKMD_NOUVEAU_HEAP_END - NVKMD_NOUVEAU_HEAP_START);
+   dev->heap_as_fd = args.as_fd;
 
-   // STATIC_ASSERT(NVKMD_NOUVEAU_REPLAY_HEAP_START <
-   //                  NVKMD_NOUVEAU_REPLAY_HEAP_END);
-   // util_vma_heap_init(&dev->replay_heap,
-   //    NVKMD_NOUVEAU_REPLAY_HEAP_START,
-   //    NVKMD_NOUVEAU_REPLAY_HEAP_END - NVKMD_NOUVEAU_REPLAY_HEAP_START);
+   struct nvgpu_as_get_va_regions_args get_va_args = {};
+   if (ioctl(dev->heap_as_fd, NVGPU_AS_IOCTL_GET_VA_REGIONS, &get_va_args) == -1) {
+      printf("failed to NVGPU_AS_IOCTL_GET_VA_REGIONS %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
+
+   dev->regions_size = get_va_args.buf_size;
+   dev->regions = CALLOC(get_va_args.buf_size, sizeof(struct nvgpu_as_va_region));
+   get_va_args.buf_addr = (__u64)dev->regions;
+
+   if (ioctl(dev->heap_as_fd, NVGPU_AS_IOCTL_GET_VA_REGIONS, &get_va_args) == -1) {
+      printf("failed to NVGPU_AS_IOCTL_GET_VA_REGIONS %d\n", errno);
+      return VK_ERROR_UNKNOWN;
+   }
+
+   // still unsure what this is for...
+   // struct nvgpu_as_get_sync_ro_map_args get_sync_ro_args = {};
+   // if (ioctl(dev->heap_as_fd, NVGPU_AS_IOCTL_GET_SYNC_RO_MAP, &get_sync_ro_args) == -1) {
+   //    printf("failed to NVGPU_AS_IOCTL_GET_SYNC_RO_MAP %d\n", errno);
+   //    return VK_ERROR_UNKNOWN;
+   // }
+
+   // dev->next_syncpt = 0;
+   // dev->max_syncpts = get_sync_ro_args.num_syncpoints;
+
+   simple_mtx_init(&dev->heap_mutex, mtx_plain);
+
+   STATIC_ASSERT(NVKMD_NVGPU_HEAP_START < NVKMD_NVGPU_HEAP_END);
+   util_vma_heap_init(&dev->heap, NVKMD_NVGPU_HEAP_START,
+                      NVKMD_NVGPU_HEAP_END - NVKMD_NVGPU_HEAP_START);
+
+   STATIC_ASSERT(NVKMD_NVGPU_REPLAY_HEAP_START <
+                    NVKMD_NVGPU_REPLAY_HEAP_END);
+   util_vma_heap_init(&dev->replay_heap,
+      NVKMD_NVGPU_REPLAY_HEAP_START,
+      NVKMD_NVGPU_REPLAY_HEAP_END - NVKMD_NVGPU_REPLAY_HEAP_START);
 
    *dev_out = &dev->base;
 
@@ -67,16 +142,14 @@ nvkmd_nvgpu_dev_destroy(struct nvkmd_dev *_dev)
 {
    struct nvkmd_nvgpu_dev *dev = nvkmd_nvgpu_dev(_dev);
 
-   // nouveau_ws_device_destroy(dev->ws_dev);
+   // NVGPU_ws_device_destroy(dev->ws_dev);
    FREE(dev);
 }
 
 static inline uint64_t
 nvkmd_nvgpu_dev_get_gpu_timestamp(struct nvkmd_dev *_dev)
 {
-   struct nvkmd_nvgpu_dev *dev = nvkmd_nvgpu_dev(_dev);
-
-   // return nouveau_ws_device_timestamp(dev->ws_dev);
+   // return NVGPU_ws_device_timestamp(dev->ws_dev);
    printf("umimpl: nvkmd_nvgpu_dev_get_gpu_timestamp\n");
    return 0;
 }
@@ -84,11 +157,12 @@ nvkmd_nvgpu_dev_get_gpu_timestamp(struct nvkmd_dev *_dev)
 static int
 nvkmd_nvgpu_dev_get_drm_fd(struct nvkmd_dev *_dev)
 {
-   struct nvkmd_nvgpu_dev *dev = nvkmd_nvgpu_dev(_dev);
+   struct nvkmd_nvgpu_pdev *pdev = nvkmd_nvgpu_pdev(_dev->pdev);
 
-   printf("umimpl: nvkmd_nvgpu_dev_get_drm_fd\n");
-   return -1;
+   // printf("umimpl: nvkmd_nvgpu_dev_get_drm_fd\n");
+   return pdev->render_fd;
    // return dev->ws_dev->fd;
+   // return -1;
 }
 
 const struct nvkmd_dev_ops nvkmd_nvgpu_dev_ops = {
