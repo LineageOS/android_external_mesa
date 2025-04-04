@@ -223,8 +223,6 @@ nvkmd_nvgpu_alloc_tiled_mem(struct nvkmd_dev *_dev,
    // if (domains == nvgpu_WS_BO_GART)
    //    va_flags |= NVKMD_VA_GART;
 
-   flags |= NVKMD_MEM_COHERENT; // we allocate everything as coherent
-
    return create_mem_or_close_bo(dev, log_obj, flags, handle, size_B,
                                  va_flags, pte_kind, va_align_B,
                                  mem_out);
