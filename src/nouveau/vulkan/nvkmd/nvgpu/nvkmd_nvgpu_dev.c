@@ -39,7 +39,9 @@ nvkmd_nvgpu_create_dev(struct nvkmd_pdev *_pdev,
    dev->nvmap_fd = open("/dev/nvmap", O_RDWR | O_CLOEXEC);
    // dev->modeset_fd = open("/dev/nvidia-modeset", O_RDWR | O_CLOEXEC);
    // dev->host1x_fd = open("/dev/host1x-fence");
-   
+
+   list_inithead(&dev->base.mems);
+   simple_mtx_init(&dev->base.mems_mutex, mtx_plain);
 
    struct nvmap_available_heaps heaps = {.heaps = 1345};
    if (ioctl(dev->nvmap_fd, NVMAP_IOC_GET_AVAILABLE_HEAPS, &heaps) == -1) {
