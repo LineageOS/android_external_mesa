@@ -86,8 +86,8 @@ nvk_get_vk_version(const struct nv_device_info *info)
 static bool
 nvk_is_conformant(const struct nv_device_info *info)
 {
-   /* Tegra is not currently supported */
-   if (info->type != NV_DEVICE_TYPE_DIS)
+   /* Internal gpu is not currently supported */
+   if (info->type == NV_DEVICE_TYPE_IGP)
       return false;
 
    /* Everything Kepler through Ada is conformant */
