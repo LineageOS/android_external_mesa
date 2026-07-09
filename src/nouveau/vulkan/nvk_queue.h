@@ -105,7 +105,8 @@ nvk_queue_subchannels_from_engines(enum nvkmd_engines engines)
 
 VkResult nvk_queue_create(struct nvk_device *dev,
                           const VkDeviceQueueCreateInfo *pCreateInfo,
-                          uint32_t index_in_family);
+                          uint32_t index_in_family,
+                          struct nvk_queue *shared_queue);
 
 void nvk_queue_destroy(struct nvk_device *dev, struct nvk_queue *queue);
 

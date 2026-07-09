@@ -379,7 +379,8 @@ get_queue_global_priority(const VkDeviceQueueCreateInfo *pCreateInfo)
 VkResult
 nvk_queue_create(struct nvk_device *dev,
                  const VkDeviceQueueCreateInfo *pCreateInfo,
-                 uint32_t index_in_family)
+                 uint32_t index_in_family,
+                 struct nvk_queue *shared_queue)
 {
    const struct nvk_physical_device *pdev = nvk_device_physical(dev);
    VkResult result;
@@ -414,6 +415,17 @@ nvk_queue_create(struct nvk_device *dev,
    result = vk_queue_init(&queue->vk, &dev->vk, pCreateInfo, index_in_family);
    if (result != VK_SUCCESS)
       goto fail_alloc;
+
+   if (shared_queue) {
+      /* Emulated queue: submissions are redirected to the real queue by
+       * the common runtime, so no kernel submitqueue is needed. The real
+       * queue's priority is what actually takes effect on the hardware;
+       * the priority requested for the alias has already been validated
+       * above.
+       */
+      vk_queue_set_emulated(&queue->vk, &shared_queue->vk);
+      return VK_SUCCESS;
+   }
 
    nvk_queue_state_init(&queue->state);
 
@@ -476,17 +488,20 @@ fail_alloc:
 void
 nvk_queue_destroy(struct nvk_device *dev, struct nvk_queue *queue)
 {
-   nvk_mem_stream_sync(dev, &queue->push_stream, queue->exec_ctx);
-   nvk_mem_stream_finish(dev, &queue->push_stream);
-   if (queue->draw_cb0 != NULL) {
-      nvk_upload_queue_sync(dev, &dev->upload);
-      nvkmd_mem_unref(queue->draw_cb0);
+   bool emulated = vk_queue_is_emulated(&queue->vk);
+   if (!emulated) {
+      nvk_mem_stream_sync(dev, &queue->push_stream, queue->exec_ctx);
+      nvk_mem_stream_finish(dev, &queue->push_stream);
+      if (queue->draw_cb0 != NULL) {
+         nvk_upload_queue_sync(dev, &dev->upload);
+         nvkmd_mem_unref(queue->draw_cb0);
+      }
+      nvk_queue_state_finish(dev, &queue->state);
+      if (queue->bind_ctx != NULL)
+         nvkmd_ctx_destroy(queue->bind_ctx);
+      if (queue->exec_ctx != NULL)
+         nvkmd_ctx_destroy(queue->exec_ctx);
    }
-   nvk_queue_state_finish(dev, &queue->state);
-   if (queue->bind_ctx != NULL)
-      nvkmd_ctx_destroy(queue->bind_ctx);
-   if (queue->exec_ctx != NULL)
-      nvkmd_ctx_destroy(queue->exec_ctx);
    vk_queue_finish(&queue->vk);
    vk_free(&dev->vk.alloc, queue);
 }

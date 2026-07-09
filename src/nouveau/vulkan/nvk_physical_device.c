@@ -1688,6 +1688,29 @@ nvk_create_drm_physical_device(struct vk_instance *_instance,
 
    pdev->vk.supported_sync_types = nvkmd->sync_types;
 
+   pdev->emulate_second_queue = -1;
+   {
+      /* Starting from Android 14, framework HWUI requires a second graphics
+       * queue to avoid racing between webview and skiavk.
+       * TU_DEBUG=second_queue forces emulation on any platform for testing.
+       */
+      bool want_second_queue = false;
+#if defined(VK_USE_PLATFORM_ANDROID_KHR) && ANDROID_API_LEVEL >= 34
+      if (instance->vk.app_info.engine_name &&
+          strcmp(instance->vk.app_info.engine_name, "android framework") == 0)
+         want_second_queue = true;
+#endif
+      if (want_second_queue) {
+         for (unsigned i = 0; i < pdev->queue_family_count; i++) {
+            if (pdev->queue_families[i].queue_flags &
+                VK_QUEUE_GRAPHICS_BIT) {
+               pdev->emulate_second_queue = i;
+               break;
+            }
+         }
+      }
+   }
+
 #ifdef NVK_USE_WSI_PLATFORM
    result = nvk_init_wsi(pdev);
    if (result != VK_SUCCESS)
@@ -1833,6 +1856,9 @@ nvk_GetPhysicalDeviceQueueFamilyProperties2(
          }
          p->queueFamilyProperties.minImageTransferGranularity =
             (VkExtent3D){1, 1, 1};
+
+         if (pdev->emulate_second_queue == (int) i)
+            p->queueFamilyProperties.queueCount = 2;
 
          vk_foreach_struct(ext, p->pNext) {
             switch (ext->sType) {

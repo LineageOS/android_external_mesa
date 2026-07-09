@@ -56,6 +56,9 @@ struct nvk_physical_device {
 
    struct nvk_queue_family queue_families[3];
    uint8_t queue_family_count;
+
+   /** Queue family index with an emulated second queue, or -1 if none */
+   int emulate_second_queue;
 };
 
 static inline uint32_t

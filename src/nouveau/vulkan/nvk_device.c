@@ -369,7 +369,20 @@ nvk_CreateDevice(VkPhysicalDevice physicalDevice,
 
       for (unsigned i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
          for (unsigned q = 0; q < pCreateInfo->pQueueCreateInfos[i].queueCount; q++) {
-            result = nvk_queue_create(dev, &pCreateInfo->pQueueCreateInfos[i], q);
+            /* For the emulated second queue, share the first queue's kernel
+             * submitqueue rather than creating a new one.
+             */
+            uint32_t qfi = pCreateInfo->pQueueCreateInfos[i].queueFamilyIndex;
+	    struct nvk_queue *base_queue = NULL;
+            vk_foreach_queue_safe(iter, &dev->vk) {
+               if (iter->queue_family_index == qfi && iter->index_in_family == 0)
+                  base_queue = container_of(iter, struct nvk_queue, vk);
+            }
+            bool emulated = (q > 0 &&
+                             (int) qfi == pdev->emulate_second_queue);
+
+            result = nvk_queue_create(dev, &pCreateInfo->pQueueCreateInfos[i], q,
+                                      emulated ? base_queue : NULL);
             if (result != VK_SUCCESS)
                goto fail_queues;
          }
@@ -404,10 +417,12 @@ nvk_CreateDevice(VkPhysicalDevice physicalDevice,
 fail_mem_cache:
    vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
 fail_queues:
+   struct nvk_queue *queues[64];
    vk_foreach_queue_safe(iter, &dev->vk) {
-      struct nvk_queue *queue = container_of(iter, struct nvk_queue, vk);
-      nvk_queue_destroy(dev, queue);
+      queues[queue_count++] = container_of(iter, struct nvk_queue, vk);
    }
+   for (int i = (int)queue_count - 1; i >= 0; i--)
+      nvk_queue_destroy(dev, queues[i]);
    if (dev->vab_memory)
       nvkmd_mem_unref(dev->vab_memory);
 fail_slm:
@@ -458,10 +473,13 @@ nvk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
 
    vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
 
+   uint32_t queue_count = 0;
+   struct nvk_queue *queues[64];
    vk_foreach_queue_safe(iter, &dev->vk) {
-      struct nvk_queue *queue = container_of(iter, struct nvk_queue, vk);
-      nvk_queue_destroy(dev, queue);
+      queues[queue_count++] = container_of(iter, struct nvk_queue, vk);
    }
+   for (int i = (int)queue_count - 1; i >= 0; i--)
+      nvk_queue_destroy(dev, queues[i]);
 
    if (dev->vab_memory)
       nvkmd_mem_unref(dev->vab_memory);
