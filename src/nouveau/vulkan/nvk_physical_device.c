@@ -233,6 +233,7 @@ nvk_get_device_extensions(const struct nvk_instance *instance,
       .EXT_descriptor_buffer = info->cls_eng3d >= MAXWELL_A,
       .EXT_descriptor_indexing = true,
       .EXT_device_generated_commands = info->cls_eng3d >= MAXWELL_B,
+      .EXT_device_memory_report = true,
       .EXT_discard_rectangles = true,
 #ifdef VK_USE_PLATFORM_DISPLAY_KHR
       .EXT_display_control = true,
@@ -632,6 +633,10 @@ nvk_get_device_features(const struct nv_device_info *info,
        */
       .deviceGeneratedCommands = info->cls_eng3d >= MAXWELL_B,
       .dynamicGeneratedPipelineLayout = info->cls_eng3d >= MAXWELL_B,
+
+
+      /* VK_EXT_device_memory_report */
+      .deviceMemoryReport = true,
 
       /* VK_EXT_dynamic_rendering_unused_attachments */
       .dynamicRenderingUnusedAttachments = true,

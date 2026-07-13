@@ -4,15 +4,18 @@
  */
 #include "nvk_device_memory.h"
 
+#include "nouveau_bo.h"
 #include "nvk_device.h"
 #include "nvk_entrypoints.h"
 #include "nvk_image.h"
 #include "nvk_physical_device.h"
+#include "nvkmd/nouveau/nvkmd_nouveau.h"
 #include "nvkmd/nvkmd.h"
 
 #include "util/detect_os.h"
 #include "util/u_atomic.h"
 #include "vk_android.h"
+#include "vk_debug_utils.h"
 
 #include <inttypes.h>
 #include <sys/mman.h>
@@ -132,6 +135,41 @@ enum nvk_memory_init {
    NVK_MEMORY_INIT_TRASH,
 };
 
+static void
+nvk_memory_emit_report(struct nvk_device *device,
+                       const struct nvk_device_memory *mem,
+                       const VkMemoryAllocateInfo *alloc_info,
+                       VkResult result)
+{
+   if (likely(!device->vk.memory_reports))
+      return;
+
+   if (result != VK_SUCCESS) {
+      vk_emit_device_memory_report(
+         &device->vk, VK_DEVICE_MEMORY_REPORT_EVENT_TYPE_ALLOCATION_FAILED_EXT,
+         /* mem_obj_id */ 0, alloc_info->allocationSize,
+         VK_OBJECT_TYPE_DEVICE_MEMORY,
+         /* obj_handle */ 0, alloc_info->memoryTypeIndex);
+      return;
+   }
+
+   VkDeviceMemoryReportEventTypeEXT type;
+   if (alloc_info) {
+      type = mem->vk.import_handle_type
+                ? VK_DEVICE_MEMORY_REPORT_EVENT_TYPE_IMPORT_EXT
+                : VK_DEVICE_MEMORY_REPORT_EVENT_TYPE_ALLOCATE_EXT;
+   } else {
+      type = mem->vk.import_handle_type
+                ? VK_DEVICE_MEMORY_REPORT_EVENT_TYPE_UNIMPORT_EXT
+                : VK_DEVICE_MEMORY_REPORT_EVENT_TYPE_FREE_EXT;
+   }
+
+   struct nvkmd_nouveau_mem *nmem = nvkmd_nouveau_mem(mem->mem);
+   vk_emit_device_memory_report(&device->vk, type, nmem->bo->handle,
+                                nmem->bo->size, VK_OBJECT_TYPE_DEVICE_MEMORY,
+                                (uintptr_t)(mem), mem->vk.memory_type_index);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL
 nvk_AllocateMemory(VkDevice device,
                    const VkMemoryAllocateInfo *pAllocateInfo,
@@ -150,6 +188,7 @@ nvk_AllocateMemory(VkDevice device,
 
    if (pAllocateInfo->allocationSize == 0 && !mem->vk.ahardware_buffer) {
       vk_device_memory_destroy(&dev->vk, pAllocator, &mem->vk);
+      nvk_memory_emit_report(dev, /* mem */ NULL, pAllocateInfo, result);
       /* Apparently, this is allowed */
       *pMem = VK_NULL_HANDLE;
       return VK_SUCCESS;
@@ -331,6 +370,8 @@ nvk_AllocateMemory(VkDevice device,
    struct nvk_memory_heap *heap = &pdev->mem_heaps[type->heapIndex];
    p_atomic_add(&heap->used, mem->mem->size_B);
 
+   nvk_memory_emit_report(dev, mem, pAllocateInfo, VK_SUCCESS);
+
    *pMem = nvk_device_memory_to_handle(mem);
 
    return VK_SUCCESS;
@@ -339,6 +380,7 @@ fail_mem:
    nvkmd_mem_unref(mem->mem);
 fail_alloc:
    vk_device_memory_destroy(&dev->vk, pAllocator, &mem->vk);
+   nvk_memory_emit_report(dev, /* mem */ NULL, pAllocateInfo, result);
    return result;
 }
 
@@ -359,6 +401,8 @@ nvk_FreeMemory(VkDevice device,
    p_atomic_add(&heap->used, -((int64_t)mem->mem->size_B));
 
    nvkmd_mem_unref(mem->mem);
+
+   nvk_memory_emit_report(dev, mem, /* alloc_info */ NULL, VK_SUCCESS);
 
    vk_device_memory_destroy(&dev->vk, pAllocator, &mem->vk);
 }
