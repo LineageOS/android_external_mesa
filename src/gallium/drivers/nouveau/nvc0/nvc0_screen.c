@@ -77,12 +77,13 @@ nvc0_screen_is_format_supported(struct pipe_screen *pscreen,
           sample_count > 1)
          return false;
 
-   /* Restrict ETC2 and ASTC formats here. These are only supported on GK20A
-    * and GM20B.
+   /* Restrict ETC2 and ASTC formats here. These are only supported on GK20A,
+    * GM20B, and GP10B.
     */
    if ((desc->layout == UTIL_FORMAT_LAYOUT_ETC ||
         desc->layout == UTIL_FORMAT_LAYOUT_ASTC) &&
        nouveau_screen(pscreen)->device->chipset != 0x12b &&
+       nouveau_screen(pscreen)->device->chipset != 0x13b &&
        nouveau_screen(pscreen)->class_3d != NVEA_3D_CLASS)
       return false;
 
