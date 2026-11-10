@@ -2494,14 +2494,20 @@ tu_init_hw(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
                   CP_SET_AMBLE_2_TYPE(BIN_PREAMBLE_AMBLE_TYPE));
 
    if (CHIP >= A7XX) {
-      tu7_thread_control(cs, CP_SET_THREAD_BV);
+      /* Without a BV pipe the BV amble replaces the BR one, and the GPU
+       * restores bins without the CCU and RB_BUFFER_CNTL state after a
+       * preemption.
+       */
+      if (!cmd->device->physical_device->info->props.no_bv) {
+         tu7_thread_control(cs, CP_SET_THREAD_BV);
 
-      tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
-      tu_cs_emit_qw(cs, cmd->device->bin_preamble_bv_entry.bo->iova +
-                        cmd->device->bin_preamble_bv_entry.offset);
-      tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(cmd->device->bin_preamble_bv_entry.size /
-                                           sizeof(uint32_t)) |
-                     CP_SET_AMBLE_2_TYPE(BIN_PREAMBLE_AMBLE_TYPE));
+         tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
+         tu_cs_emit_qw(cs, cmd->device->bin_preamble_bv_entry.bo->iova +
+                           cmd->device->bin_preamble_bv_entry.offset);
+         tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(cmd->device->bin_preamble_bv_entry.size /
+                                              sizeof(uint32_t)) |
+                        CP_SET_AMBLE_2_TYPE(BIN_PREAMBLE_AMBLE_TYPE));
+      }
 
       tu7_thread_control(cs, CP_SET_THREAD_BOTH);
 

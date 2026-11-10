@@ -997,7 +997,7 @@ add_gpus([
         GPUId(chip_id=0xffff43020100, name="Adreno (TM) 722"),
     ], A6xxGPUInfo(
         CHIP.A7XX,
-        [a7xx_base, a7xx_gen1],
+        [a7xx_base, a7xx_gen1, GPUProps(no_bv = True)],
         num_ccu = 2,
         tile_align_w = 64,
         tile_align_h = 16,

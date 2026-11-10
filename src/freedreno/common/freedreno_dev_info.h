@@ -421,6 +421,11 @@ struct fd_dev_info {
        */
       bool ubwc_coherency_quirk;
 
+      /* The GPU has no BV pipe (no concurrent binning), so state set for
+       * the BV thread lands on BR instead.
+       */
+      bool no_bv;
+
       /* Whether CP_ALWAYS_ON_COUNTER only resets on device loss rather than
        * on every suspend/resume.
        */
