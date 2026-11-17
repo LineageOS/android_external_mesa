@@ -105,6 +105,13 @@ MESON_BUILD := PATH=$(AOSP_ABSOLUTE_PATH)/prebuilts/mesa-build-dep/bin:/usr/bin:
 
 $(MESON_GEN_FILES_TARGET): MESON_CPU_FAMILY := $(subst arm64,aarch64,$(TARGET_$(M_TARGET_PREFIX)ARCH))
 
+# PRIVATE_CC/PRIVATE_CXX may be prefixed with wrappers (RBE's rewrapper, ccache, ...).
+# Meson must see the real compiler binary, otherwise it fails with
+# "Unknown compiler(s)". The compiler is always the last word.
+define check-compiler
+$(subst prebuilts/,$(AOSP_ABSOLUTE_PATH)/prebuilts/,$(lastword $(1)))
+endef
+
 define create-pkgconfig
 echo -e "Name: $2" \
 	"\nDescription: $2" \
@@ -256,8 +263,8 @@ $(MESON_GEN_FILES_TARGET): $(sort $(shell find -L $(MESA3D_TOP) -not -path '*/\.
 		"needs_exe_wrapper = true\n"                                                                                      \
 		"[binaries]\n"                                                                                                    \
 		"ar = '$(AOSP_ABSOLUTE_PATH)/$($($(M_TARGET_PREFIX))TARGET_AR)'\n"                                                \
-		"c = [$(foreach arg,$(PRIVATE_CC),'$(subst prebuilts/,$(AOSP_ABSOLUTE_PATH)/prebuilts/,$(arg))',)'']\n"           \
-		"cpp = [$(foreach arg,$(PRIVATE_CXX),'$(subst prebuilts/,$(AOSP_ABSOLUTE_PATH)/prebuilts/,$(arg))',)'']\n"        \
+		"c = ['$(call check-compiler,$(PRIVATE_CC))']\n"                                                       \
+		"cpp = ['$(call check-compiler,$(PRIVATE_CXX))']\n"                                                    \
 		"c_ld = 'lld'\n"                                                                                                  \
 		"cpp_ld = 'lld'\n\n"                                                                                              \
 		"pkgconfig = ['env', 'PKG_CONFIG_LIBDIR=' + '$(call relative-to-absolute,$(MESON_GEN_DIR))', '/usr/bin/pkg-config']\n\n" \
