@@ -490,6 +490,26 @@ nvk_UnmapMemory2KHR(VkDevice device,
    }
 }
 
+/* Apps (e.g. Unity on Android, where memory is nearly always HOST_COHERENT)
+ * often pass ranges that aren't nonCoherentAtomSize-aligned.  Rather than
+ * asserting, widen the range to whole atoms; nvkmd mems are page-sized so the
+ * widened range stays inside the mapping.
+ */
+static void
+nvk_mapped_range_to_atoms(const struct nvk_device_memory *mem,
+                          const VkMappedMemoryRange *range,
+                          uint32_t nc_atom_size_B,
+                          uint64_t *offset_out, uint64_t *size_out)
+{
+   const VkDeviceSize size =
+      vk_device_memory_range(&mem->vk, range->offset, range->size);
+   const uint64_t start = ROUND_DOWN_TO(range->offset, nc_atom_size_B);
+   uint64_t end = ALIGN_POT(range->offset + size, nc_atom_size_B);
+   end = MIN2(end, ALIGN_POT(mem->mem->size_B, nc_atom_size_B));
+   *offset_out = start;
+   *size_out = end - start;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL
 nvk_FlushMappedMemoryRanges(VkDevice device,
                             uint32_t memoryRangeCount,
@@ -508,7 +528,6 @@ nvk_FlushMappedMemoryRanges(VkDevice device,
        *    "offset must be a multiple of
        *    VkPhysicalDeviceLimits::nonCoherentAtomSize"
        */
-      assert(range->offset % nc_atom_size_B == 0);
 
       /* From the Vulkan 1.4.305 spec:
        *
@@ -525,13 +544,9 @@ nvk_FlushMappedMemoryRanges(VkDevice device,
        * Ensure that either the size is aligned or the range is the full
        * object.
        */
-      VkDeviceSize size =
-         vk_device_memory_range(&mem->vk, range->offset, range->size);
-      assert(size % nc_atom_size_B == 0 ||
-             (range->offset + size) == mem->vk.size);
-      size = ALIGN_POT(size, mem->mem->dev->pdev->dev_info.nc_atom_size_B);
-
-      nvkmd_mem_sync_client_map_to_gpu(mem->mem, range->offset, size);
+      uint64_t offset_B, size_B;
+      nvk_mapped_range_to_atoms(mem, range, nc_atom_size_B, &offset_B, &size_B);
+      nvkmd_mem_sync_client_map_to_gpu(mem->mem, offset_B, size_B);
    }
 
    return VK_SUCCESS;
@@ -555,7 +570,6 @@ nvk_InvalidateMappedMemoryRanges(VkDevice device,
        *    "offset must be a multiple of
        *    VkPhysicalDeviceLimits::nonCoherentAtomSize"
        */
-      assert(range->offset % nc_atom_size_B == 0);
 
       /* From the Vulkan 1.4.305 spec:
        *
@@ -572,13 +586,9 @@ nvk_InvalidateMappedMemoryRanges(VkDevice device,
        * Ensure that either the size is aligned or the range is the full
        * object.
        */
-      VkDeviceSize size =
-         vk_device_memory_range(&mem->vk, range->offset, range->size);
-      assert(size % nc_atom_size_B == 0 ||
-             (range->offset + size) == mem->vk.size);
-      size = ALIGN_POT(size, mem->mem->dev->pdev->dev_info.nc_atom_size_B);
-
-      nvkmd_mem_sync_client_map_from_gpu(mem->mem, range->offset, size);
+      uint64_t offset_B, size_B;
+      nvk_mapped_range_to_atoms(mem, range, nc_atom_size_B, &offset_B, &size_B);
+      nvkmd_mem_sync_client_map_from_gpu(mem->mem, offset_B, size_B);
    }
 
    return VK_SUCCESS;
