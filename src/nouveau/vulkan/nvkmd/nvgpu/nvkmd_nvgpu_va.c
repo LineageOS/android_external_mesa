@@ -269,6 +269,10 @@ nvkmd_nvgpu_va_bind_mem(struct nvkmd_va *_va,
    
    
    __u32 flags = NVGPU_AS_MAP_BUFFER_FLAGS_FIXED_OFFSET | NVGPU_AS_MAP_BUFFER_FLAGS_CACHEABLE;
+   /* GPU L2 does not snoop CPU writes to sysmem and nvgpu does not invalidate
+    * L2 on submit, so CPU-written data must bypass L2 (see NVKMD_MEM_GPU_UNCACHED). */
+   if (mem->base.flags & NVKMD_MEM_GPU_UNCACHED)
+      flags &= ~NVGPU_AS_MAP_BUFFER_FLAGS_CACHEABLE;
    if (mem->base.flags & NVKMD_MEM_COHERENT)
       flags |= NVGPU_AS_MAP_BUFFER_FLAGS_SYSTEM_COHERENT;
 

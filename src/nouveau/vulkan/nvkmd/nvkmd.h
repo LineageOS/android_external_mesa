@@ -56,6 +56,14 @@ enum nvkmd_mem_flags {
 
    /** This memory object has coherent CPU maps */
    NVKMD_MEM_COHERENT   = 1 << 5,
+
+   /** Hint: don't cache this memory in the GPU L2.
+    *
+    * For CPU-written data the GPU must never see stale (e.g. shader code on
+    * Tegra nvgpu, where sysmem in L2 is not snooped and a CPU cache flush
+    * does not evict L2 lines).  Backends that don't need it ignore it.
+    */
+   NVKMD_MEM_GPU_UNCACHED = 1 << 6,
 };
 
 #define NVKMD_MEM_PLACEMENT_FLAGS \

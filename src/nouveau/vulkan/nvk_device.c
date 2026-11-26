@@ -339,8 +339,13 @@ nvk_CreateDevice(VkPhysicalDevice physicalDevice,
       enum nvkmd_mem_map_flags shader_map_flags = 0;
       if (pdev->info.bar_size_B >= pdev->info.vram_size_B)
          shader_map_flags = NVKMD_MEM_MAP_WR;
+      /* GPU_UNCACHED: shader code is CPU-written; on nvgpu a stale L2 copy of
+       * reused/neighbouring heap lines gives SM ILLEGAL_INSTR_ENCODING faults.
+       * Instruction fetch still goes through the SM instruction caches.
+       */
       result = nvk_heap_init(dev, &dev->shader_heap,
-                             NVKMD_MEM_LOCAL, shader_map_flags,
+                             NVKMD_MEM_LOCAL | NVKMD_MEM_GPU_UNCACHED,
+                             shader_map_flags,
                              2048 /* overalloc */,
                              pdev->info.cls_eng3d < VOLTA_A);
       if (result != VK_SUCCESS)
