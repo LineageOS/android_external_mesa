@@ -69,9 +69,13 @@ VkResult nvkmd_nvgpu_create_dev(struct nvkmd_pdev *pdev,
 
 struct nvkmd_nvgpu_mem {
    struct nvkmd_mem base;
-   uint32_t nvmap_handle;
+   uint32_t nvmap_handle; /* 0 for imported dma-bufs */
+   int dmabuf_fd;         /* imported dma-buf (owned), or -1 */
 };
 NVKMD_DECL_SUBCLASS(mem, nvgpu);
+
+/* Returns a new dma-buf fd for mem (caller closes), or -1 with errno set. */
+int nvkmd_nvgpu_mem_get_dmabuf_fd(struct nvkmd_nvgpu_mem *mem);
 
 VkResult nvkmd_nvgpu_alloc_mem(struct nvkmd_dev *dev,
                                  struct vk_object_base *log_obj,

@@ -261,15 +261,11 @@ nvkmd_nvgpu_va_bind_mem(struct nvkmd_va *_va,
    // };
    // return vm_bind(dev, log_obj, &bind);
 
-   struct nvmap_create_handle get_fd_args = {
-      .handle = mem->nvmap_handle,
-   };
-   if (ioctl(dev->nvmap_fd, NVMAP_IOC_GET_FD, &get_fd_args) == -1) {
-      printf("failed to NVMAP_IOC_GET_FD: %d\n", errno);
+   int dmabuf_fd = nvkmd_nvgpu_mem_get_dmabuf_fd(mem);
+   if (dmabuf_fd < 0) {
+      printf("failed to get dma-buf fd for bind: %d\n", errno);
       return VK_ERROR_UNKNOWN;
    }
-
-   // mmap(NULL, range_B, get_fd_args.fd, )
    
    
    __u32 flags = NVGPU_AS_MAP_BUFFER_FLAGS_FIXED_OFFSET | NVGPU_AS_MAP_BUFFER_FLAGS_CACHEABLE;
@@ -280,7 +276,7 @@ nvkmd_nvgpu_va_bind_mem(struct nvkmd_va *_va,
       .flags = flags,
       .compr_kind = NV_KIND_INVALID,
       .incompr_kind = va->base.pte_kind,
-      .dmabuf_fd = get_fd_args.fd,
+      .dmabuf_fd = dmabuf_fd,
       .page_size = 4096, // xxx
       .buffer_offset = mem_offset_B,
       .mapping_size = range_B,
@@ -288,10 +284,11 @@ nvkmd_nvgpu_va_bind_mem(struct nvkmd_va *_va,
    };
    if (ioctl(dev->heap_as_fd, NVGPU_AS_IOCTL_MAP_BUFFER_EX, &map_buffer_args) == -1) {
       printf("failed to NVGPU_AS_IOCTL_MAP_BUFFER_EX: %d\n", errno);
+      close(dmabuf_fd);
       return VK_ERROR_UNKNOWN;
    }
 
-   close(get_fd_args.fd);
+   close(dmabuf_fd);
 
    if (va->binds_size == va->binds_capacity) {
       va->binds_capacity = (va->binds_capacity + 1) * 2;
