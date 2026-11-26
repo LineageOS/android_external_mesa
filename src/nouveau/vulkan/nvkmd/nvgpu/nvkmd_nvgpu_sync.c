@@ -4,7 +4,13 @@
 #include "vk_log.h"
 #include "vk_sync.h"
 
+#include "util/u_debug.h"
+
 #include "drm-uapi/tegra_drm.h"
+#include "drm-uapi/host1x-fence.h"
+#include <poll.h>
+#include <stdlib.h>
+#include <sys/ioctl.h>
 #include <vulkan/vulkan_core.h>
 
 static VkResult
@@ -147,22 +153,86 @@ nvkmd_nvgpu_sync_wait_many(struct vk_device *device,
    return VK_SUCCESS;
 }
 
+/* Binary syncs are signalled with value 0, so the raw syncpoint threshold of
+ * the current payload is -local_offset (see nvkmd_nvgpu_exec_ctx_signal).
+ */
 static VkResult
-nvkmd_nvgpu_sync_import_opaque_fd(struct vk_device *device,
-                                struct vk_sync *sync,
-                                int fd)
+nvkmd_nvgpu_sync_export_sync_file(struct vk_device *device,
+                                  struct vk_sync *sync,
+                                  int *sync_file)
 {
-   return vk_errorf(device, VK_ERROR_UNKNOWN,
-                    "sync_import_opaque_fd: not implemented");
+   struct nvkmd_nvgpu_sync *sobj = vk_sync_as_nvgpu_sync(sync);
+   struct nvk_device *nvk_dev = container_of(device, struct nvk_device, vk);
+   struct nvkmd_nvgpu_pdev *pdev =
+      nvkmd_nvgpu_pdev(nvkmd_nvgpu_dev(nvk_dev->nvkmd)->base.pdev);
+
+   if (!sobj->initialized) {
+      /* Nothing pending: -1 is a valid, already-signalled sync file. */
+      *sync_file = -1;
+      return VK_SUCCESS;
+   }
+
+   struct host1x_create_fence args = {
+      .id = sobj->syncpoint_id,
+      .threshold = (uint32_t)(-sobj->local_offset),
+   };
+   if (ioctl(pdev->host1x_fence_fd, HOST1X_IOCTL_CREATE_FENCE, &args) == -1)
+      return vk_errorf(device, VK_ERROR_UNKNOWN,
+                       "HOST1X_IOCTL_CREATE_FENCE(%u, %u) failed: %m",
+                       args.id, args.threshold);
+
+   *sync_file = args.fence_fd;
+   return VK_SUCCESS;
 }
 
 static VkResult
-nvkmd_nvgpu_sync_export_opaque_fd(struct vk_device *device,
-                                struct vk_sync *sync,
-                                int *fd)
+nvkmd_nvgpu_sync_import_sync_file(struct vk_device *device,
+                                  struct vk_sync *sync,
+                                  int sync_file)
 {
-   return vk_errorf(device, VK_ERROR_UNKNOWN,
-                    "sync_export_opaque_fd: not implemented");
+   struct nvkmd_nvgpu_sync *sobj = vk_sync_as_nvgpu_sync(sync);
+   struct nvk_device *nvk_dev = container_of(device, struct nvk_device, vk);
+   struct nvkmd_nvgpu_pdev *pdev =
+      nvkmd_nvgpu_pdev(nvkmd_nvgpu_dev(nvk_dev->nvkmd)->base.pdev);
+
+   if (sync_file < 0) {
+      sobj->initialized = false; /* signalled */
+      return VK_SUCCESS;
+   }
+
+   struct host1x_fence_extract_fence fences[8];
+   struct host1x_fence_extract args = {
+      .fence_fd = sync_file,
+      .num_fences = ARRAY_SIZE(fences),
+      .fences_ptr = (uintptr_t)fences,
+   };
+   if (ioctl(pdev->host1x_fence_fd, HOST1X_IOCTL_FENCE_EXTRACT, &args) == 0 &&
+       args.num_fences <= 1) {
+      if (args.num_fences == 0) {
+         sobj->initialized = false; /* stub / already signalled */
+      } else {
+         /* One host1x syncpoint threshold: GPU and CPU waits stay native. */
+         sobj->initialized = true;
+         sobj->syncpoint_id = fences[0].id;
+         sobj->local_offset = -(int64_t)fences[0].threshold;
+      }
+      return VK_SUCCESS;
+   }
+
+   /* Not syncpoint-backed (other driver) or several fences: wait on the CPU.
+    * Correct but synchronous; good enough until a real case shows up.
+    */
+   struct pollfd pfd = { .fd = sync_file, .events = POLLIN };
+   int ret;
+   do {
+      ret = poll(&pfd, 1, -1);
+   } while (ret == -1 && (errno == EINTR || errno == EAGAIN));
+   if (ret != 1)
+      return vk_errorf(device, VK_ERROR_UNKNOWN,
+                       "waiting on imported sync file failed: %m");
+
+   sobj->initialized = false;
+   return VK_SUCCESS;
 }
 
 static VkResult
@@ -194,8 +264,15 @@ nvkmd_nvgpu_sync_get_type(struct nvkmd_nvgpu_pdev *pdev)
       .reset = nvkmd_nvgpu_sync_reset,
       .move = nvkmd_nvgpu_sync_move,
       .wait_many = nvkmd_nvgpu_sync_wait_many,
-      .import_opaque_fd = nvkmd_nvgpu_sync_import_opaque_fd,
-      .export_opaque_fd = nvkmd_nvgpu_sync_export_opaque_fd,
+      /* No opaque fd support: don't advertise it. */
    };
+   /* On by default (Android needs sync_file). NVK_NVGPU_SYNC_FILE=0 turns it
+    * off: an earlier, unexplained system hang may have involved it.
+    */
+   if (pdev->host1x_fence_fd >= 0 &&
+       debug_get_bool_option("NVK_NVGPU_SYNC_FILE", true)) {
+      type.import_sync_file = nvkmd_nvgpu_sync_import_sync_file;
+      type.export_sync_file = nvkmd_nvgpu_sync_export_sync_file;
+   }
    return type;
 }

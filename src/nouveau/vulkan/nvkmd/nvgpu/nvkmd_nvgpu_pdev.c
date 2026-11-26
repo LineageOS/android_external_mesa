@@ -318,6 +318,12 @@ nvkmd_nvgpu_try_create_pdev(struct _drmDevice *drm_device,
    pdev->primary_fd = -1;
    pdev->render_fd = open(drm_device->nodes[DRM_NODE_RENDER], O_RDWR | O_CLOEXEC);
 
+   /* NVIDIA's OOT host1x-fence driver converts between syncpoint thresholds
+    * and sync_file fds; needed for VK_*_HANDLE_TYPE_SYNC_FD (WSI implicit
+    * sync, Android fences).  Optional.
+    */
+   pdev->host1x_fence_fd = open("/dev/host1x-fence", O_RDWR | O_CLOEXEC);
+
    pdev->syncobj_sync_type = nvkmd_nvgpu_sync_get_type(pdev);
    pdev->sync_types[0] = &pdev->syncobj_sync_type;
    pdev->sync_types[1] = NULL;

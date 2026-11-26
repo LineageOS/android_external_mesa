@@ -17,6 +17,7 @@ struct nvkmd_nvgpu_pdev {
    int primary_fd;
    int render_fd;
    int ctrl_fd;
+   int host1x_fence_fd; /* /dev/host1x-fence: syncpoint <-> sync_file, or -1 */
 
    struct vk_sync_type syncobj_sync_type;
    const struct vk_sync_type *sync_types[2];
