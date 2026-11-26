@@ -262,15 +262,19 @@ nvkmd_nvgpu_try_create_pdev(struct _drmDevice *drm_device,
 
    pdev->base.ops = &nvkmd_nvgpu_pdev_ops;
    pdev->base.debug_flags = debug_flags;
+   /* nvgpu splits the chip ID: gpuId = arch | impl (GA10B = 0x170 | 0xB). */
+   const uint16_t chipset = chars.arch | chars.impl;
+   const uint8_t sm = sm_for_chipset(chipset);
+
    pdev->base.dev_info = (struct nv_device_info) {
     .type = NV_DEVICE_TYPE_SOC,
     .device_name = "NVIDIA Tegra Orin",
-    .sm = sm_for_chipset(chars.arch),
-    .chipset = chars.arch,
+    .sm = sm,
+    .chipset = chipset,
     .gpc_count = chars.num_gpc,
     .tpc_count = chars.num_tpc_per_gpc * chars.num_gpc,
-    .mp_per_tpc = mp_per_tpc_for_chipset(chars.arch),
-    .max_warps_per_mp = max_warps_per_mp_for_sm(sm_for_chipset(chars.arch)),
+    .mp_per_tpc = mp_per_tpc_for_chipset(chipset),
+    .max_warps_per_mp = max_warps_per_mp_for_sm(sm),
     .cls_copy    = chars.dma_copy_class,
     .cls_eng2d   = chars.twod_class,
     .cls_eng3d   = chars.threed_class,
@@ -279,6 +283,8 @@ nvkmd_nvgpu_try_create_pdev(struct _drmDevice *drm_device,
     .vram_size_B = chars.on_board_video_memory_size,
     .nc_atom_size_B = util_cache_granularity(),
    };
+
+   nouveau_ws_init_shared_mem_sizes(&pdev->base.dev_info);
 
    strncpy(pdev->base.dev_info.chipset_name, (const char*)&chars.chipname[0], sizeof(pdev->base.dev_info.chipset_name));
 

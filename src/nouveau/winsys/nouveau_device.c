@@ -168,8 +168,8 @@ mp_per_tpc_for_chipset(uint16_t chipset)
    return 1;
 }
 
-static void
-init_shared_mem_sizes(struct nv_device_info *info)
+void
+nouveau_ws_init_shared_mem_sizes(struct nv_device_info *info)
 {
    if (info->sm >= 80) {
       const uint16_t ampere_shared_mem[10] =
@@ -552,7 +552,7 @@ nouveau_ws_device_new(drmDevicePtr drm_device)
    device->info.has_transfer_queue = device->nouveau_version >= 0x01000401 &&
                                      device->info.cls_eng3d >= TURING_A;
 
-   init_shared_mem_sizes(&device->info);
+   nouveau_ws_init_shared_mem_sizes(&device->info);
 
    nouveau_ws_context_destroy(tmp_ctx);
 
