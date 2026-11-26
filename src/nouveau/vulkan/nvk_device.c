@@ -261,7 +261,13 @@ nvk_CreateDevice(VkPhysicalDevice physicalDevice,
       dev->vk.command_buffer_ops = &nvk_cmd_buffer_ops;
 
       dev->vk.get_timestamp = nvk_device_get_timestamp;
-      dev->vk.copy_sync_payloads = vk_drm_syncobj_copy_payloads;
+      /* Only valid when the kmd's syncs really are DRM syncobjs (not the
+       * case for the nvgpu backend, which uses host1x syncpoints).  With no
+       * helper, WSI falls back to a normal queue submit.
+       */
+      if (pdev->vk.supported_sync_types[0] != NULL &&
+          vk_sync_type_is_drm_syncobj(pdev->vk.supported_sync_types[0]))
+         dev->vk.copy_sync_payloads = vk_drm_syncobj_copy_payloads;
 
       result = nvk_upload_queue_init(dev, &dev->upload);
       if (result != VK_SUCCESS)
