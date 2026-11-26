@@ -130,6 +130,8 @@ struct nvkmd_nvgpu_exec_ctx {
    struct nvkmd_mem *zcull_buf;
    struct nvkmd_mem *flush_push; /* WFI + L2 flush + sysmembar, see ctx.c */
    uint32_t flush_push_size_B;
+   uint32_t inval_push_size_B;   /* WFI + L2 flush dirty + L2 sysmem invalidate, at +0x800 */
+   bool l2_inval;                /* NVK_NVGPU_L2_INVALIDATE (default on) */
 
    int push_count;
    bool is_fence_filled;

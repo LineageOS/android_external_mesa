@@ -24,6 +24,9 @@
 #include "drm-uapi/nvgpu-as.h"
 #include "drm-uapi/nvgpu.h"
 // #include "drm-uapi/nvmisc.h"
+#include "util/u_debug.h"
+
+#define INVAL_PUSH_OFFSET_B 0x800
 
 static VkResult
 nvkmd_nvgpu_exec_ctx_flush(struct nvkmd_ctx *_ctx,
@@ -59,6 +62,7 @@ nvkmd_nvgpu_create_exec_ctx(struct nvkmd_dev *_dev,
     * the fence signalled.  Keep a tiny push buffer that we append to every
     * submission that signals: WFI, L2 FLUSH_DIRTY, then a SYS_MEMBAR.
     */
+   ctx->l2_inval = debug_get_bool_option("NVK_NVGPU_L2_INVALIDATE", true);
    err = nvkmd_dev_alloc_mapped_mem(_dev, log_obj, 0x1000, 0x1000, NVKMD_MEM_GART, NVKMD_MEM_MAP_RDWR, &ctx->flush_push);
    if (err != VK_SUCCESS)
       return err;
@@ -79,6 +83,29 @@ nvkmd_nvgpu_create_exec_ctx(struct nvkmd_dev *_dev,
       p[n++] = NVC56F_MEM_OP_C_MEMBAR_TYPE_SYS_MEMBAR;
       p[n++] = NVC56F_MEM_OP_D_OPERATION_MEMBAR << 27;
       ctx->flush_push_size_B = n * 4;
+
+      /* Prelude for every GPFIFO submission (at INVAL_PUSH_OFFSET_B): the
+       * GPU L2 caches sysmem and nvgpu never invalidates it, so data the CPU
+       * wrote after an earlier GPU read (uniforms, vertex data, descriptors,
+       * shaders, "HOST_COHERENT" memory included) would be served stale from
+       * L2 indefinitely (scripts/vkl2stale.c).  WFI, write back dirty lines,
+       * then drop the clean sysmem lines.
+       */
+      p = (uint32_t *)((char *)ctx->flush_push->map + INVAL_PUSH_OFFSET_B);
+      n = 0;
+      p[n++] = HOST_INC(NVC56F_WFI, 1);
+      p[n++] = NVC56F_WFI_SCOPE_ALL;
+      p[n++] = HOST_INC(NVC56F_MEM_OP_A, 4);
+      p[n++] = 0;
+      p[n++] = 0;
+      p[n++] = 0;
+      p[n++] = NVC56F_MEM_OP_D_OPERATION_L2_FLUSH_DIRTY << 27;
+      p[n++] = HOST_INC(NVC56F_MEM_OP_A, 4);
+      p[n++] = 0;
+      p[n++] = 0;
+      p[n++] = 0;
+      p[n++] = NVC56F_MEM_OP_D_OPERATION_L2_SYSMEM_INVALIDATE << 27;
+      ctx->inval_push_size_B = n * 4;
 #undef HOST_INC
    }
 
@@ -377,10 +404,10 @@ nvkmd_nvgpu_exec_ctx_flush(struct nvkmd_ctx *_ctx,
 }
 
 static VkResult
-nvkmd_nvgpu_exec_ctx_exec(struct nvkmd_ctx *_ctx,
-                            struct vk_object_base *log_obj,
-                            uint32_t exec_count,
-                            const struct nvkmd_ctx_exec *execs)
+nvkmd_nvgpu_exec_ctx_exec_raw(struct nvkmd_ctx *_ctx,
+                              struct vk_object_base *log_obj,
+                              uint32_t exec_count,
+                              const struct nvkmd_ctx_exec *execs)
 {
    struct nvkmd_nvgpu_exec_ctx *ctx = nvkmd_nvgpu_exec_ctx(_ctx);
 
@@ -415,6 +442,27 @@ nvkmd_nvgpu_exec_ctx_exec(struct nvkmd_ctx *_ctx,
    }
 
    return VK_SUCCESS;
+}
+
+static VkResult
+nvkmd_nvgpu_exec_ctx_exec(struct nvkmd_ctx *_ctx,
+                          struct vk_object_base *log_obj,
+                          uint32_t exec_count,
+                          const struct nvkmd_ctx_exec *execs)
+{
+   struct nvkmd_nvgpu_exec_ctx *ctx = nvkmd_nvgpu_exec_ctx(_ctx);
+
+   /* First entry of a new GPFIFO submission: invalidate GPU L2 sysmem lines. */
+   if (ctx->push_count == 0 && exec_count > 0 && ctx->l2_inval) {
+      const struct nvkmd_ctx_exec inval = {
+         .addr = ctx->flush_push->va->addr + INVAL_PUSH_OFFSET_B,
+         .size_B = ctx->inval_push_size_B,
+      };
+      VkResult result = nvkmd_nvgpu_exec_ctx_exec_raw(_ctx, log_obj, 1, &inval);
+      if (result != VK_SUCCESS)
+         return result;
+   }
+   return nvkmd_nvgpu_exec_ctx_exec_raw(_ctx, log_obj, exec_count, execs);
 }
 
 static VkResult
