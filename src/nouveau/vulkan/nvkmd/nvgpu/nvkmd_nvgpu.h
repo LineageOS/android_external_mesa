@@ -128,6 +128,8 @@ struct nvkmd_nvgpu_exec_ctx {
    // struct nvkmd_mem *userD;
    struct nvkmd_mem *gp_fifo;
    struct nvkmd_mem *zcull_buf;
+   struct nvkmd_mem *flush_push; /* WFI + L2 flush + sysmembar, see ctx.c */
+   uint32_t flush_push_size_B;
 
    int push_count;
    bool is_fence_filled;

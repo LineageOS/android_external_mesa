@@ -129,26 +129,35 @@ nvkmd_nvgpu_sync_wait_many(struct vk_device *device,
       // }
 
       uint64_t cur_val;
-      nvkmd_nvgpu_sync_get_value(device, waits[i].sync, &cur_val);
+      VkResult res = nvkmd_nvgpu_sync_get_value(device, waits[i].sync, &cur_val);
+      if (res != VK_SUCCESS)
+         return res;
 
-      // printf("(vk=%p nv=%d) currently am %lu, waiting until %lu (off=%ld)\n", waits[i].sync, sobj->syncpoint_id, cur_val - sobj->local_offset, waits[i].wait_value - sobj->local_offset, sobj->local_offset);
-
-      if (cur_val >= waits[i].wait_value) {
-         continue; // already finished??
-      }
+      /* Compare raw 32-bit syncpoint values, wrap-safe.  Binary syncs are
+       * waited with wait_value == 0, so comparing logical values
+       * (cur_val >= wait_value) was always true and binary waits (fences,
+       * vkQueueWaitIdle) returned before the GPU finished.  The raw target
+       * wait_value - local_offset is right for both binary (signal_value 0)
+       * and timeline syncs.
+       */
+      const uint32_t raw_cur = (uint32_t)(cur_val - sobj->local_offset);
+      const uint32_t raw_target = (uint32_t)(waits[i].wait_value - sobj->local_offset);
+      if ((int32_t)(raw_cur - raw_target) >= 0)
+         continue; // already finished
 
       struct drm_tegra_syncpoint_wait wait_arg = {
          .timeout_ns = abs_timeout_ns,
          .id = sobj->syncpoint_id,
-         .threshold = waits[i].wait_value - sobj->local_offset,
+         .threshold = raw_target,
       };
       if (nvgpu_ioctl(pdev->render_fd, DRM_IOCTL_TEGRA_SYNCPOINT_WAIT, &wait_arg) == -1) {
          printf("wait: failed to DRM_IOCTL_TEGRA_SYNCPOINT_WAIT: %d\n", errno);
          return VK_ERROR_UNKNOWN;
       }
 
-      sobj->initialized = false; // reset
+      /* Waiting does not consume the payload; only reset() does. */
    }
+
 
    return VK_SUCCESS;
 }

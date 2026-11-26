@@ -4,6 +4,7 @@
  */
 
 #include "cla16f.h"
+#include "clc56f.h"
 #include "nvk_device.h"
 #include "nvkmd_nvgpu.h"
 
@@ -51,6 +52,35 @@ nvkmd_nvgpu_create_exec_ctx(struct nvkmd_dev *_dev,
    err = nvkmd_dev_alloc_mapped_mem(_dev, log_obj, 0x100000,  0x10000, NVKMD_MEM_VRAM, NVKMD_MEM_MAP_RDWR,  &ctx->zcull_buf); // xx how large? nvidia aligns to 0x1000
    if (err != VK_SUCCESS)
    	return err;
+
+   /* nvgpu's job post-fence is only "WFI + syncpoint increment": unlike the
+    * nouveau kernel fence, nothing writes dirty GPU L2 lines back to memory,
+    * so CPU readers (and other non-GPU clients) could see stale data after
+    * the fence signalled.  Keep a tiny push buffer that we append to every
+    * submission that signals: WFI, L2 FLUSH_DIRTY, then a SYS_MEMBAR.
+    */
+   err = nvkmd_dev_alloc_mapped_mem(_dev, log_obj, 0x1000, 0x1000, NVKMD_MEM_GART, NVKMD_MEM_MAP_RDWR, &ctx->flush_push);
+   if (err != VK_SUCCESS)
+      return err;
+   {
+#define HOST_INC(mthd, count) ((1u << 29) | ((uint32_t)(count) << 16) | ((mthd) >> 2))
+      uint32_t *p = ctx->flush_push->map;
+      uint32_t n = 0;
+      p[n++] = HOST_INC(NVC56F_WFI, 1);
+      p[n++] = NVC56F_WFI_SCOPE_ALL;
+      p[n++] = HOST_INC(NVC56F_MEM_OP_A, 4);
+      p[n++] = 0;
+      p[n++] = 0;
+      p[n++] = 0;
+      p[n++] = NVC56F_MEM_OP_D_OPERATION_L2_FLUSH_DIRTY << 27;
+      p[n++] = HOST_INC(NVC56F_MEM_OP_A, 4);
+      p[n++] = 0;
+      p[n++] = 0;
+      p[n++] = NVC56F_MEM_OP_C_MEMBAR_TYPE_SYS_MEMBAR;
+      p[n++] = NVC56F_MEM_OP_D_OPERATION_MEMBAR << 27;
+      ctx->flush_push_size_B = n * 4;
+#undef HOST_INC
+   }
 
    struct nvgpu_gpu_open_channel_args open_args = {
       .in.runlist_id = 0 // what nvidia passes
@@ -234,6 +264,15 @@ nvkmd_nvgpu_exec_ctx_wait(struct nvkmd_ctx *_ctx,
 
 
    for (uint32_t i = 0; i < wait_count; i++) {
+      struct nvkmd_nvgpu_sync *sync = vk_sync_as_nvgpu_sync(waits[i].sync);
+      assert(sync != NULL);
+
+      /* Never submitted to a syncpoint (e.g. CPU-signalled): nothing to
+       * wait for on the GPU.
+       */
+      if (!sync->initialized)
+         continue;
+
       if (ctx->is_fence_filled) {
          VkResult res = nvkmd_nvgpu_exec_ctx_flush(_ctx, log_obj);
          if (res != VK_SUCCESS) { return res; }
@@ -241,13 +280,12 @@ nvkmd_nvgpu_exec_ctx_wait(struct nvkmd_ctx *_ctx,
       assert(!ctx->is_fence_filled);
       ctx->is_fence_filled = true;
 
-      struct nvkmd_nvgpu_sync *sync = vk_sync_as_nvgpu_sync(waits[i].sync);
-      assert(sync != NULL);
-      assert(sync->initialized);
-
+      /* The fence takes a raw syncpoint threshold; the logical value is
+       * offset by local_offset (binary syncs wait with wait_value 0).
+       */
       ctx->fence = (struct nvgpu_fence) {
          .id = sync->syncpoint_id,
-         .value = waits[i].wait_value,
+         .value = (uint32_t)(waits[i].wait_value - sync->local_offset),
       };
 
       // VkResult result = nvkmd_nvgpu_ctx_add_sync(&ctx->base, log_obj,
@@ -380,6 +418,17 @@ nvkmd_nvgpu_exec_ctx_exec(struct nvkmd_ctx *_ctx,
 }
 
 static VkResult
+nvkmd_nvgpu_exec_ctx_push_flush(struct nvkmd_nvgpu_exec_ctx *ctx,
+                                struct vk_object_base *log_obj)
+{
+   const struct nvkmd_ctx_exec flush = {
+      .addr = ctx->flush_push->va->addr,
+      .size_B = ctx->flush_push_size_B,
+   };
+   return nvkmd_nvgpu_exec_ctx_exec(&ctx->base, log_obj, 1, &flush);
+}
+
+static VkResult
 nvkmd_nvgpu_exec_ctx_signal(struct nvkmd_ctx *_ctx,
                               struct vk_object_base *log_obj,
                               uint32_t signal_count,
@@ -388,6 +437,11 @@ nvkmd_nvgpu_exec_ctx_signal(struct nvkmd_ctx *_ctx,
    struct nvkmd_nvgpu_exec_ctx *ctx = nvkmd_nvgpu_exec_ctx(_ctx);
 
    struct nvgpu_fence fence;
+   if (signal_count != 0) {
+      VkResult res = nvkmd_nvgpu_exec_ctx_push_flush(ctx, log_obj);
+      if (res != VK_SUCCESS)
+         return res;
+   }
    VkResult res = nvkmd_nvgpu_exec_ctx_flush_impl(&ctx->base, log_obj, signal_count == 0 ? NULL : &fence);
    if (res != VK_SUCCESS) { return res; }
 
@@ -418,7 +472,10 @@ nvkmd_nvgpu_exec_ctx_sync(struct nvkmd_ctx *_ctx,
    struct nvkmd_nvgpu_pdev *pdev = nvkmd_nvgpu_pdev(_ctx->dev->pdev);
 
    struct nvgpu_fence fence;
-   VkResult res = nvkmd_nvgpu_exec_ctx_flush_impl(&ctx->base, log_obj, &fence);
+   VkResult res = nvkmd_nvgpu_exec_ctx_push_flush(ctx, log_obj);
+   if (res != VK_SUCCESS)
+      return res;
+   res = nvkmd_nvgpu_exec_ctx_flush_impl(&ctx->base, log_obj, &fence);
    if (res != VK_SUCCESS) { return res; }
 
    struct drm_tegra_syncpoint_wait wait_arg = {
