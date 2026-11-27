@@ -174,7 +174,8 @@ nvkmd_nvgpu_alloc_tiled_mem(struct nvkmd_dev *_dev,
    };
    if (ioctl(dev->nvmap_fd, NVMAP_IOC_ALLOC, &alloc_args) == -1) {
       printf("failed to NVMAP_IOC_ALLOC: %d\n", errno);
-      return VK_ERROR_UNKNOWN;
+      ioctl(dev->nvmap_fd, NVMAP_IOC_FREE, (unsigned long)handle);
+      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
    }
 
    struct nvmap_create_handle get_fd_args = {
@@ -182,6 +183,7 @@ nvkmd_nvgpu_alloc_tiled_mem(struct nvkmd_dev *_dev,
    };
    if (ioctl(dev->nvmap_fd, NVMAP_IOC_GET_FD, &get_fd_args) == -1) {
       printf("failed to NVMAP_IOC_GET_FD: %d\n", errno);
+      ioctl(dev->nvmap_fd, NVMAP_IOC_FREE, (unsigned long)handle);
       return VK_ERROR_UNKNOWN;
    }
 
@@ -190,6 +192,8 @@ nvkmd_nvgpu_alloc_tiled_mem(struct nvkmd_dev *_dev,
    };
    if (ioctl(dev->ctrl_fd, NVGPU_GPU_IOCTL_REGISTER_BUFFER, &register_args) == -1) {
       printf("failed to NVGPU_GPU_IOCTL_REGISTER_BUFFER: %d\n", errno);
+      close(get_fd_args.fd);
+      ioctl(dev->nvmap_fd, NVMAP_IOC_FREE, (unsigned long)handle);
       return VK_ERROR_UNKNOWN;
    }
    close(get_fd_args.fd);
@@ -301,7 +305,12 @@ nvkmd_nvgpu_mem_free(struct nvkmd_mem *_mem)
    nvkmd_va_free(mem->base.va);
    if (mem->dmabuf_fd >= 0) {
       close(mem->dmabuf_fd);
-   } else if (ioctl(dev->nvmap_fd, NVMAP_IOC_FREE, &mem->nvmap_handle) == -1) {
+   } else if (ioctl(dev->nvmap_fd, NVMAP_IOC_FREE,
+                    (unsigned long)mem->nvmap_handle) == -1) {
+      /* NVMAP_IOC_FREE is _IO: the argument is the handle itself, not a
+       * pointer to it.  Passing a pointer frees nothing, so every nvmap
+       * allocation leaked until process exit.
+       */
       printf("failed NVMAP_IOC_FREE: %d\n", errno);
    }
    FREE(mem);
