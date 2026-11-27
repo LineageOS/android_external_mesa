@@ -12,6 +12,7 @@
 #include "nvk_physical_device.h"
 
 #include "vk_format.h"
+#include "util/log.h"
 
 #include "clb097.h"
 
@@ -185,6 +186,34 @@ nvk_image_view_init(struct nvk_device *dev,
       if (nil_image.dim == NIL_IMAGE_DIM_3D &&
          nil_view.view_type != NIL_VIEW_TYPE_3D)
          image_3d_view_as_2d_array(&nil_image, &nil_view, &base_addr);
+
+      /* A VK_IMAGE_VIEW_TYPE_3D view of a 1D/2D image is invalid usage, but
+       * some apps do it (3DMark Wild Life Extreme, intermittently while
+       * loading: a 32x32 2D texture) and other drivers tolerate it.  NIL
+       * asserts on it.  A single-layer tiled 1D/2D image has the layout of a
+       * 3D image with depth 1 (the tiling comes from the levels), so describe
+       * it that way and the shader's 3D sampling still matches.  Otherwise
+       * fall back to a 2D view.
+       */
+      if (nil_view.view_type == NIL_VIEW_TYPE_3D &&
+          nil_image.dim != NIL_IMAGE_DIM_3D) {
+         static bool warned;
+         if (!warned) {
+            warned = true;
+            mesa_logw("nvk: 3D view of a %uD image (invalid usage); "
+                      "treating it as depth 1", (unsigned)nil_image.dim);
+         }
+         if (nil_image.extent_px.array_len == 1 &&
+             nil_image.extent_px.depth == 1 &&
+             nil_image.levels[0].tiling.gob_type != NIL_GOB_TYPE_LINEAR) {
+            nil_image.dim = NIL_IMAGE_DIM_3D;
+            nil_view.base_array_layer = 0;
+            nil_view.array_len = 1;
+         } else {
+            nil_view.view_type = nil_image.dim == NIL_IMAGE_DIM_1D ?
+                                 NIL_VIEW_TYPE_1D : NIL_VIEW_TYPE_2D;
+         }
+      }
 
       view->planes[view_plane].sample_layout = nil_image.sample_layout;
 
