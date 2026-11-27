@@ -9,6 +9,8 @@
 #include "nvkmd/nvkmd.h"
 #include "util/os_misc.h"
 #include "util/cache_ops.h"
+#include "util/log.h"
+#include "util/u_debug.h"
 #include "vk_log.h"
 
 #include <fcntl.h>
@@ -285,6 +287,38 @@ nvkmd_nvgpu_try_create_pdev(struct _drmDevice *drm_device,
    };
 
    nouveau_ws_init_shared_mem_sizes(&pdev->base.dev_info);
+
+   /* ZCULL: NVK only uses it with has_zcull_info, which only the nouveau
+    * winsys used to set, so ZCULL was off on nvgpu (hidden pixels rejected
+    * per pixel instead of per tile).  nvgpu reports the same geometry.
+    * The context switch buffer is bound per channel (nvkmd_nvgpu_ctx.c).
+    */
+   struct nvgpu_gpu_zcull_get_info_args zinfo = { 0 };
+   struct nvgpu_gpu_zcull_get_ctx_size_args zsize = { 0 };
+   if (debug_get_bool_option("NVK_NVGPU_ZCULL", true) &&
+       ioctl(pdev->ctrl_fd, NVGPU_GPU_IOCTL_ZCULL_GET_INFO, &zinfo) == 0 &&
+       ioctl(pdev->ctrl_fd, NVGPU_GPU_IOCTL_ZCULL_GET_CTX_SIZE, &zsize) == 0 &&
+       zsize.size != 0 && zinfo.aliquot_total != 0) {
+      pdev->base.dev_info.zcull_info = (struct nv_zcull_device_info) {
+         .width_align_pixels = zinfo.width_align_pixels,
+         .height_align_pixels = zinfo.height_align_pixels,
+         .pixel_squares_by_aliquots = zinfo.pixel_squares_by_aliquots,
+         .aliquot_total = zinfo.aliquot_total,
+         .zcull_region_byte_multiplier = zinfo.region_byte_multiplier,
+         .zcull_region_header_size = zinfo.region_header_size,
+         .zcull_subregion_header_size = zinfo.subregion_header_size,
+         .subregion_count = zinfo.subregion_count,
+         .subregion_width_align_pixels = zinfo.subregion_width_align_pixels,
+         .subregion_height_align_pixels = zinfo.subregion_height_align_pixels,
+         .ctxsw_size = zsize.size,
+         .ctxsw_align = 4096,
+      };
+      pdev->base.dev_info.has_zcull_info = true;
+   }
+   mesa_logi("nvk/nvgpu: zcull %s (ctx %u B, aliquots %u, subregions %u, align %ux%u)",
+             pdev->base.dev_info.has_zcull_info ? "on" : "off", zsize.size,
+             zinfo.aliquot_total, zinfo.subregion_count,
+             zinfo.width_align_pixels, zinfo.height_align_pixels);
 
    strncpy(pdev->base.dev_info.chipset_name, (const char*)&chars.chipname[0], sizeof(pdev->base.dev_info.chipset_name));
 

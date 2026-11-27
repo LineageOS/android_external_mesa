@@ -52,9 +52,18 @@ nvkmd_nvgpu_create_exec_ctx(struct nvkmd_dev *_dev,
    if (err != VK_SUCCESS)
    	return err;
 
-   err = nvkmd_dev_alloc_mapped_mem(_dev, log_obj, 0x100000,  0x10000, NVKMD_MEM_VRAM, NVKMD_MEM_MAP_RDWR,  &ctx->zcull_buf); // xx how large? nvidia aligns to 0x1000
-   if (err != VK_SUCCESS)
-   	return err;
+   /* ZCULL context switch buffer, sized as nvgpu asks (ZCULL_GET_CTX_SIZE). */
+   const struct nv_device_info *dev_info = &_dev->pdev->dev_info;
+   const bool bind_zcull = (engines & NVKMD_ENGINE_3D) && dev_info->has_zcull_info;
+   if (bind_zcull) {
+      err = nvkmd_dev_alloc_mapped_mem(_dev, log_obj,
+                                       align64(dev_info->zcull_info.ctxsw_size, 0x1000),
+                                       dev_info->zcull_info.ctxsw_align,
+                                       NVKMD_MEM_VRAM, NVKMD_MEM_MAP_RDWR,
+                                       &ctx->zcull_buf);
+      if (err != VK_SUCCESS)
+         return err;
+   }
 
    /* nvgpu's job post-fence is only "WFI + syncpoint increment": unlike the
     * nouveau kernel fence, nothing writes dirty GPU L2 lines back to memory,
@@ -215,13 +224,18 @@ nvkmd_nvgpu_create_exec_ctx(struct nvkmd_dev *_dev,
    //    // .
    // };
 
-   struct nvgpu_zcull_bind_args zcull_bind_args = {
-      .gpu_va = ctx->zcull_buf->va->addr,
-      .mode =  NVGPU_ZCULL_MODE_SEPARATE_BUFFER,
-   };
-   if (ioctl(ctx->channel_fd, NVGPU_ZCULL_MODE_SEPARATE_BUFFER, &zcull_bind_args) == -1) {
-      printf("failed to NVGPU_IOCTL_CHANNEL_ZCULL_BIND: %d\n", errno);
-      return VK_ERROR_UNKNOWN;
+   /* This used to pass the mode constant (2) as the ioctl request: the call
+    * "succeeded" without reaching nvgpu, so no ZCULL buffer was ever bound.
+    */
+   if (bind_zcull) {
+      struct nvgpu_zcull_bind_args zcull_bind_args = {
+         .gpu_va = ctx->zcull_buf->va->addr,
+         .mode = NVGPU_ZCULL_MODE_SEPARATE_BUFFER,
+      };
+      if (ioctl(ctx->channel_fd, NVGPU_IOCTL_CHANNEL_ZCULL_BIND, &zcull_bind_args) == -1) {
+         printf("failed to NVGPU_IOCTL_CHANNEL_ZCULL_BIND: %d\n", errno);
+         return VK_ERROR_UNKNOWN;
+      }
    }
 
    // struct nvgpu_as_bind_channel_args bind_args;
