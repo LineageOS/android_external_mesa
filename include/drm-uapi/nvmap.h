@@ -1,6 +1,5 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
-/*
- * Copyright (c) 2009-2023, NVIDIA CORPORATION. All rights reserved.
+/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+ * SPDX-FileCopyrightText: Copyright (c) 2009-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *
  * structure declarations for nvmem and nvmap user-space ioctls
  */
@@ -94,6 +93,7 @@ struct nvmap_alloc_handle {
 	__u32 flags;		/* wb/wc/uc/iwb etc. */
 	__u32 align;		/* min alignment necessary */
 	__s32 numa_nid;		/* NUMA node id */
+	__u64 va;		/* virtual address to get huge pages from */
 };
 
 struct nvmap_alloc_ivm_handle {
@@ -147,14 +147,14 @@ struct nvmap_handle_param_32 {
 #endif /* __KERNEL__ */
 
 struct nvmap_cache_op {
-	unsigned long addr;	/* user pointer*/
+	__u64 addr;		/* user pointer*/
 	__u32 handle;		/* nvmap handle */
 	__u32 len;		/* bytes to flush */
 	__s32 op;		/* wb/wb_inv/inv */
 };
 
 struct nvmap_cache_op_64 {
-	unsigned long addr;	/* user pointer*/
+	__u64 addr;		/* user pointer*/
 	__u32 handle;		/* nvmap handle */
 	__u64 len;		/* bytes to flush */
 	__s32 op;		/* wb/wb_inv/inv */
@@ -171,16 +171,6 @@ struct nvmap_cache_op_32 {
 #endif /* CONFIG_COMPAT */
 #endif /* __KERNEL__ */
 
-struct nvmap_cache_op_list {
-	__u64 handles;		/* Ptr to u32 type array, holding handles */
-	__u64 offsets;		/* Ptr to u32 type array, holding offsets
-				 * into handle mem */
-	__u64 sizes;		/* Ptr to u32 type array, holindg sizes of memory
-				 * regions within each handle */
-	__u32 nr;		/* Number of handles */
-	__s32 op;		/* wb/wb_inv/inv */
-};
-
 struct nvmap_debugfs_handles_header {
 	__u8 version;
 };
@@ -193,20 +183,8 @@ struct nvmap_debugfs_handles_entry {
 	__u64 mapped_size;
 };
 
-struct nvmap_set_tag_label {
-	__u32 tag;
-	__u32 len;		/* in: label length
-				   out: number of characters copied */
-	__u64 addr;		/* in: pointer to label or NULL to remove */
-};
-
 struct nvmap_available_heaps {
 	__u64 heaps;		/* heaps bitmask */
-};
-
-struct nvmap_heap_size {
-	__u32 heap;
-	__u64 size;
 };
 
 struct nvmap_sciipc_map {
@@ -214,6 +192,7 @@ struct nvmap_sciipc_map {
 	__u32 flags;       /* Exporter permission flags */
 	__u64 sci_ipc_id;  /* FromImportId */
 	__u32 handle;      /* Nvmap handle */
+	__u8 is_inter_vm; /* Is endpoint inter-vm */
 };
 
 struct nvmap_handle_parameters {
@@ -241,6 +220,7 @@ struct nvmap_query_heap_params {
 	__u64 free;
 	__u64 largest_free_block;
 	__u32 granule_size;
+	__s32 numa_id;
 };
 
 /**
@@ -317,10 +297,6 @@ struct nvmap_fd_for_range_from_list {
 /* Create a new memory handle from file id passed */
 #define NVMAP_IOC_FROM_FD _IOWR(NVMAP_IOC_MAGIC, 16, struct nvmap_create_handle)
 
-/* Perform cache maintenance on a list of handles. */
-#define NVMAP_IOC_CACHE_LIST _IOW(NVMAP_IOC_MAGIC, 17,	\
-				  struct nvmap_cache_op_list)
-
 #define NVMAP_IOC_FROM_IVC_ID _IOWR(NVMAP_IOC_MAGIC, 19, struct nvmap_create_handle)
 #define NVMAP_IOC_GET_IVC_ID _IOWR(NVMAP_IOC_MAGIC, 20, struct nvmap_create_handle)
 #define NVMAP_IOC_GET_IVM_HEAPS _IOR(NVMAP_IOC_MAGIC, 21, unsigned int)
@@ -330,14 +306,8 @@ struct nvmap_fd_for_range_from_list {
 
 #define NVMAP_IOC_GUP_TEST _IOWR(NVMAP_IOC_MAGIC, 23, struct nvmap_gup_test)
 
-/* Define a label for allocation tag */
-#define NVMAP_IOC_SET_TAG_LABEL	_IOW(NVMAP_IOC_MAGIC, 24, struct nvmap_set_tag_label)
-
 #define NVMAP_IOC_GET_AVAILABLE_HEAPS \
 	_IOR(NVMAP_IOC_MAGIC, 25, struct nvmap_available_heaps)
-
-#define NVMAP_IOC_GET_HEAP_SIZE \
-	_IOR(NVMAP_IOC_MAGIC, 26, struct nvmap_heap_size)
 
 #define NVMAP_IOC_PARAMETERS \
 	_IOR(NVMAP_IOC_MAGIC, 27, struct nvmap_handle_parameters)
@@ -369,6 +339,10 @@ struct nvmap_fd_for_range_from_list {
 #define NVMAP_IOC_GET_FD_FOR_RANGE_FROM_LIST _IOR(NVMAP_IOC_MAGIC, 107, \
 		struct nvmap_fd_for_range_from_list)
 
-#define NVMAP_IOC_MAXNR (_IOC_NR(NVMAP_IOC_GET_FD_FOR_RANGE_FROM_LIST))
+/* NUMA aware query heap params */
+#define NVMAP_IOC_QUERY_HEAP_PARAMS_NUMA _IOR(NVMAP_IOC_MAGIC, 108, \
+		struct nvmap_query_heap_params)
+
+#define NVMAP_IOC_MAXNR (_IOC_NR(NVMAP_IOC_QUERY_HEAP_PARAMS_NUMA))
 
 #endif /* __UAPI_LINUX_NVMAP_H */

@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include "drm-uapi/nvgpu.h"
 #include "nvkmd/nvkmd.h"
 #include "vk_drm_syncobj.h"
