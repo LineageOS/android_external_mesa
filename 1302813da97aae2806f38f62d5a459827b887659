@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "a23cde57_3f3a484f",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 14048
+      },
+      "writtenOn": "2026-11-29T01:03:15Z",
+      "side": 1,
+      "message": "This support is necessary for hwc to render the ui on a rotated display with device compositing.",
+      "revId": "1302813da97aae2806f38f62d5a459827b887659",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    }
+  ]
+}
