@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "82e7cc29_b6e9f797",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 14048
+      },
+      "writtenOn": "2026-11-29T00:54:33Z",
+      "side": 1,
+      "message": "This isn\u0027t an upstream commit, nor am I seeing anything similar submitted. But without this, overlay planes artifact and flicker horribly on the rp duo.",
+      "revId": "69613008ddca6316fc28096450e90be5e6da86c0",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    }
+  ]
+}
