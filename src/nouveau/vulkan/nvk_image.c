@@ -970,7 +970,17 @@ nvk_image_init(struct nvk_device *dev,
                                            mod_list_info->pDrmFormatModifiers);
          assert(image->vk.drm_format_mod != DRM_FORMAT_MOD_INVALID);
       }
+   }
 
+   /* Linear images that may be rendered to need a tiled shadow layout. This
+    * must also cover Android native buffers (swapchain images): they come in
+    * with VK_IMAGE_TILING_OPTIMAL and the gralloc modifier set above, so the
+    * DRM_FORMAT_MODIFIER_EXT branch never initializes their shadow. Rendering
+    * them with a depth attachment (no direct linear rendering) then copied
+    * from an uninitialized shadow (row stride 0) and the copy engine raised
+    * launch error 0x4 (SRC_LINE_EXCEEDS_PITCH) -> device lost.
+    */
+   {
       if (image->vk.drm_format_mod == DRM_FORMAT_MOD_LINEAR) {
          for (uint8_t plane = 0; plane < image->plane_count; plane++) {
             VkFormat format = ycbcr_info ?
