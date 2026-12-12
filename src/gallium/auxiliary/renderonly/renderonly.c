@@ -41,7 +41,7 @@ void
 renderonly_scanout_destroy(struct renderonly_scanout *scanout,
 			   struct renderonly *ro)
 {
-   struct drm_mode_destroy_dumb destroy_dumb = {0};
+   uint32_t handle;
 
    assert(p_atomic_read(&scanout->refcnt) > 0);
    if (p_atomic_dec_return(&scanout->refcnt))
@@ -53,10 +53,15 @@ renderonly_scanout_destroy(struct renderonly_scanout *scanout,
     * lock, let's make sure it's still not referenced before freeing it.
     */
    if (p_atomic_read(&scanout->refcnt) == 0 && ro->kms_fd != -1) {
-      destroy_dumb.handle = scanout->handle;
+      handle = scanout->handle;
       scanout->handle = 0;
       scanout->stride = 0;
-      drmIoctl(ro->kms_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy_dumb);
+      /* The handle is either a dumb buffer or an imported one, and kms_fd
+       * may be a render node, which doesn't allow
+       * DRM_IOCTL_MODE_DESTROY_DUMB. Closing the GEM handle frees both, on
+       * any node.
+       */
+      drmCloseBufferHandle(ro->kms_fd, handle);
    }
 
    simple_mtx_unlock(&ro->bo_map_lock);
