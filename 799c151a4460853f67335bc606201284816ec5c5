@@ -16,6 +16,24 @@
       "message": "I\u0027ve had a similar local patch for a while that I wasn\u0027t sure what I wanted to do with. I was just hardcoding clang, which circumvents rbe entirely. Does this still get cached by rbe?",
       "revId": "799c151a4460853f67335bc606201284816ec5c5",
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "524b09a7_3d0b58f7",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 2
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 19979
+      },
+      "writtenOn": "2026-12-12T23:14:27Z",
+      "side": 1,
+      "message": "I\u0027ll check my build logs later, I\u0027m just trying to push what few local changes I\u0027m still carrying while I migrate to a new PC so I don\u0027t have to repeat the work.",
+      "parentUuid": "b16d8efe_be01ebf3",
+      "revId": "799c151a4460853f67335bc606201284816ec5c5",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     }
   ]
 }
