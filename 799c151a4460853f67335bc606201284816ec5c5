@@ -34,6 +34,24 @@
       "parentUuid": "b16d8efe_be01ebf3",
       "revId": "799c151a4460853f67335bc606201284816ec5c5",
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "05c5132b_0048c59a",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 2
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 19979
+      },
+      "writtenOn": "2026-12-13T03:33:51Z",
+      "side": 1,
+      "message": "RBE is not being used with this patch, it just bypasses it so meson is happy",
+      "parentUuid": "524b09a7_3d0b58f7",
+      "revId": "799c151a4460853f67335bc606201284816ec5c5",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     }
   ]
 }
