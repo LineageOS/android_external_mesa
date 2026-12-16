@@ -88,6 +88,24 @@
       "parentUuid": "791b22f5_7a39988d",
       "revId": "799c151a4460853f67335bc606201284816ec5c5",
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "c0ee74c7_12a32964",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 2
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 19979
+      },
+      "writtenOn": "2026-12-16T04:56:40Z",
+      "side": 1,
+      "message": "Me too, but if we do that we should try to get caching to work on all meson based builds, not just mesa",
+      "parentUuid": "a8bd2291_4ebfbb0e",
+      "revId": "799c151a4460853f67335bc606201284816ec5c5",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     }
   ]
 }
