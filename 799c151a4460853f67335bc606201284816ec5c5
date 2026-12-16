@@ -70,6 +70,24 @@
       "parentUuid": "05c5132b_0048c59a",
       "revId": "799c151a4460853f67335bc606201284816ec5c5",
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "a8bd2291_4ebfbb0e",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 2
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 14048
+      },
+      "writtenOn": "2026-12-16T04:49:06Z",
+      "side": 1,
+      "message": "I would prefer to get caching actually working. But in the meantime, if this fixes the build failure, then poof. Can re-evaluate build speeds later.",
+      "parentUuid": "791b22f5_7a39988d",
+      "revId": "799c151a4460853f67335bc606201284816ec5c5",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     }
   ]
 }
