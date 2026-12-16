@@ -52,6 +52,24 @@
       "parentUuid": "524b09a7_3d0b58f7",
       "revId": "799c151a4460853f67335bc606201284816ec5c5",
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "791b22f5_7a39988d",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 2
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 19979
+      },
+      "writtenOn": "2026-12-16T04:40:22Z",
+      "side": 1,
+      "message": "Thank you for adding the assist annotation for me @bgcngm@gmail.com, should have caught that prior to pushing. Much appreciated",
+      "parentUuid": "05c5132b_0048c59a",
+      "revId": "799c151a4460853f67335bc606201284816ec5c5",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     }
   ]
 }
