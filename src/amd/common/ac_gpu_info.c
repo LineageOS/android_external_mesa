@@ -1786,6 +1786,7 @@ ac_query_gpu_info(int fd, void *dev_p, struct radeon_info *info,
                            &info->pa_sc_raster_config_1, &info->se_tile_repeat);
    }
 
+#if defined(_WIN32) || defined(HAVE_LIBDRM_AMDGPU_PRT_WA)
    if (info->compiler_info.has_smem_with_null_prt_bug) {
       /* Query the PRT control bit that determines whether a VA is in the
        * "LOW" or "HIGH" address space. This is needed to implement the SMEM
@@ -1797,6 +1798,16 @@ ac_query_gpu_info(int fd, void *dev_p, struct radeon_info *info,
          return AC_QUERY_GPU_INFO_FAIL;
       }
    }
+#else
+   /* Older libdrm doesn't reserve the HIGH half of the VA space, so the
+    * workaround can't be used. SMEM loads only hit NULL PRT pages with
+    * sparse residency, so don't offer sparse at all on affected chips.
+    */
+   if (info->compiler_info.has_smem_with_null_prt_bug) {
+      info->has_sparse = false;
+      info->compiler_info.has_smem_with_null_prt_bug = false;
+   }
+#endif
 
    const char *ib_filename = debug_get_option("AMD_PARSE_IB", NULL);
    if (ib_filename) {

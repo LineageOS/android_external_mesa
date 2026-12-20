@@ -1891,7 +1891,7 @@ endif
 dep_libdrm_amdgpu = null_dep
 dep_libdrm_intel = null_dep
 
-_drm_amdgpu_ver = '2.4.133'
+_drm_amdgpu_ver = '2.4.124'
 _drm_intel_ver = '2.4.75'
 _drm_ver = '2.4.109'
 
@@ -1953,6 +1953,12 @@ foreach d : _libdrm_checks
     )
   endif
 endforeach
+
+# The SMEM with NULL PRT workaround needs the VA split and the
+# control bit query that libdrm_amdgpu gained in 2.4.133.
+if dep_libdrm_amdgpu.found() and dep_libdrm_amdgpu.version().version_compare('>= 2.4.133')
+  pre_args += '-DHAVE_LIBDRM_AMDGPU_PRT_WA'
+endif
 
 dep_libudev = dependency('libudev', required : false)
 if dep_libudev.found()
