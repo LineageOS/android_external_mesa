@@ -26,7 +26,10 @@ ifneq ($(filter true, $(BOARD_MESA3D_USES_MESON_BUILD)),)
 LOCAL_PATH := $(call my-dir)
 MESA3D_TOP := $(dir $(LOCAL_PATH))
 
-ifneq ($(wildcard external/libdrm-upstream/Android.bp),)
+ifeq ($(BOARD_MESA3D_USES_LIBDRM_UPSTREAM),true)
+ifeq ($(wildcard external/libdrm-upstream/Android.bp),)
+$(error BOARD_MESA3D_USES_LIBDRM_UPSTREAM needs external/libdrm-upstream)
+endif
 LIBDRM_DIR_NAME := libdrm-upstream
 LIBDRM_LIB_NAME := libdrm_upstream
 else
